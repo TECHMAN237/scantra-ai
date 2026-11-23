@@ -406,6 +406,10 @@ export interface AISettingsView {
   freeMode: boolean
   /** When on, the best verified free model of the active provider is used for each task. */
   autoSelectModel: boolean
+  /** Free Mode only: continue with the next verified free model when one has used its daily quota. */
+  quotaFallback: boolean
+  /** Models whose daily quota is used up in this session, and until when (epoch ms). */
+  exhaustedModels: { model: string; until: number }[]
   /** False when OS-level encryption is unavailable; keys are then kept in memory only. */
   secureStorageAvailable: boolean
 }

@@ -53,7 +53,10 @@ export function useActiveAI(): ActiveAI | null {
   const autoSelect = !!data && data.freeMode && data.autoSelectModel
   const registry = useFreeRegistry(autoSelect && active?.hasKey ? active.provider : null)
   if (!data || !active || !active.hasKey) return null
-  const model = autoSelect ? bestFreeModelId(registry.data ?? []) : active.model
+  // Models whose daily quota is used up are skipped, as the main process does when quota fallback is on.
+  const exhausted = new Set(data.freeMode && data.quotaFallback ? data.exhaustedModels.map((entry) => entry.model) : [])
+  const usable = (registry.data ?? []).filter((entry) => !exhausted.has(entry.id))
+  const model = autoSelect ? bestFreeModelId(usable) : active.model && exhausted.has(active.model) ? bestFreeModelId(usable) ?? active.model : active.model
   if (!model) return null
   return { provider: active.provider, providerLabel: PROVIDER_LABELS[active.provider], model, freeMode: data.freeMode, autoSelect }
 }

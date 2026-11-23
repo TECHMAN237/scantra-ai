@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Lock, ShieldCheck, TriangleAlert } from 'lucide-react'
+import { Clock, Lock, ShieldCheck, TriangleAlert } from 'lucide-react'
 import type { ProviderId } from '@shared/types'
 import { api, errorMessage, notifyError, queryClient } from '@/lib/api'
 import { useAISettings } from '@/lib/queries'
@@ -10,10 +10,20 @@ import { ProviderCard, applyAISettings } from './ProviderCard'
 
 const PROVIDER_ORDER: ProviderId[] = ['gemini', 'openai']
 
-type Toggling = 'free' | 'auto' | null
+type Toggling = 'free' | 'auto' | 'fallback' | null
 
-/** Free Mode and auto-select switches. Both are enforced in the main process; this card only reflects them. */
-function FreeModeCard({ freeMode, autoSelect }: { freeMode: boolean; autoSelect: boolean }) {
+/** Free Mode, auto-select and quota fallback switches. All are enforced in the main process; this card only reflects them. */
+function FreeModeCard({
+  freeMode,
+  autoSelect,
+  quotaFallback,
+  exhausted
+}: {
+  freeMode: boolean
+  autoSelect: boolean
+  quotaFallback: boolean
+  exhausted: { model: string; until: number }[]
+}) {
   const [toggling, setToggling] = useState<Toggling>(null)
 
   const setFreeMode = async (enabled: boolean) => {
@@ -33,6 +43,17 @@ function FreeModeCard({ freeMode, autoSelect }: { freeMode: boolean; autoSelect:
     setToggling('auto')
     try {
       applyAISettings(await api('ai.setAutoSelect', { enabled }))
+    } catch (error) {
+      notifyError(error)
+    } finally {
+      setToggling(null)
+    }
+  }
+
+  const setQuotaFallback = async (enabled: boolean) => {
+    setToggling('fallback')
+    try {
+      applyAISettings(await api('ai.setQuotaFallback', { enabled }))
     } catch (error) {
       notifyError(error)
     } finally {
@@ -75,7 +96,39 @@ function FreeModeCard({ freeMode, autoSelect }: { freeMode: boolean; autoSelect:
             onCheckedChange={(enabled) => void setAutoSelect(enabled)}
           />
         </SettingRow>
+        <SettingRow
+          label="Continue with another free model when a daily quota is used up"
+          htmlFor="ai-quota-fallback"
+          description={
+            freeMode
+              ? 'Free API keys allow a limited number of requests per model and per day. When one model reaches its limit, the next verified free model takes over, so pages keep being processed. The model used is shown for each task in Processing History.'
+              : 'Available only while Free Mode is on, so it never moves to a paid model.'
+          }
+        >
+          <Switch
+            id="ai-quota-fallback"
+            checked={freeMode && quotaFallback}
+            disabled={!freeMode || toggling !== null}
+            onCheckedChange={(enabled) => void setQuotaFallback(enabled)}
+          />
+        </SettingRow>
       </div>
+      {exhausted.length > 0 && (
+        <div className="flex items-start gap-3 border-t border-border px-5 py-3 text-[13px]" role="status">
+          <Clock className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+          <div className="min-w-0">
+            <p className="font-medium text-foreground">Daily quota used up</p>
+            <ul className="mt-0.5 text-muted-foreground">
+              {exhausted.map((entry) => (
+                <li key={entry.model}>
+                  <span className="font-mono text-xs text-foreground">{entry.model}</span> — available again around{' '}
+                  {new Date(entry.until).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
       {!freeMode && (
         <div className="flex items-start gap-3 border-t border-border bg-warning-soft px-5 py-3 text-[13px]" role="status">
           <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warning" />
@@ -111,7 +164,7 @@ export function AISettings() {
 
   return (
     <div className="space-y-4">
-      <FreeModeCard freeMode={settings.freeMode} autoSelect={settings.autoSelectModel} />
+      <FreeModeCard freeMode={settings.freeMode} autoSelect={settings.autoSelectModel} quotaFallback={settings.quotaFallback} exhausted={settings.exhaustedModels} />
 
       {!settings.secureStorageAvailable && (
         <div className="flex items-start gap-3 rounded-xl border border-warning/30 bg-warning-soft px-4 py-3 text-[13px]">

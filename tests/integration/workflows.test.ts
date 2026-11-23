@@ -515,9 +515,10 @@ describe('free-model policy in the service layer', () => {
     expect(new Set(app.provider.modelsUsed)).toEqual(new Set(['mock-vision-1']))
   })
 
-  it('fails with the provider error and keeps the same model when a free model is exhausted', async () => {
+  it('keeps the same model when a free model is exhausted and quota fallback is off', async () => {
     const { settings, notes, pipeline, queue } = app.services
     await settings.saveKey('gemini', 'test-key-1234567890')
+    await settings.setQuotaFallback(false)
     const document = await notes.create({ title: 'Quota', description: '', language: 'en' })
     await notes.importPage(document.id, await file('a.jpg'))
     app.provider.jsonResponder = () => {
@@ -529,6 +530,40 @@ describe('free-model policy in the service layer', () => {
     expect(job).toMatchObject({ status: 'failed', errorCode: 'QUOTA', model: 'gemini-4-hydrogen' })
     expect(job.errorMessage).toContain('quota')
     expect(new Set(app.provider.modelsUsed)).toEqual(new Set(['gemini-4-hydrogen']))
+  })
+
+  it('continues with the next verified free model when the daily quota of one is used up', async () => {
+    const { settings, notes, pipeline, queue } = app.services
+    await settings.saveKey('gemini', 'test-key-1234567890')
+    const document = await notes.create({ title: 'Fallback', description: '', language: 'en' })
+    for (const name of ['q1', 'q2', 'q3']) await notes.importPage(document.id, await file(`${name}.jpg`))
+    const daily = { retryAfterMs: 13 * 3_600_000 }
+    app.provider.textResponder = (request) => {
+      // The best free model's daily quota is used up; the next one works.
+      if (app.provider.modelsUsed[app.provider.modelsUsed.length - 1] === 'gemini-4-hydrogen') throw new AppError('QUOTA', undefined, 'per day', daily)
+      return `Done ${request.prompt.match(/page \d+/)?.[0]}`
+    }
+    await pipeline.convert(document.id)
+    await queue.whenIdle()
+    expect((await notes.pages(document.id)).every((page) => page.status === 'processed')).toBe(true)
+    expect((await pipeline.pipelineStatus(document.id)).conversion?.state).toBe('done')
+    // Only the first request reached the exhausted model; every task finished on a verified free model.
+    expect(app.provider.modelsUsed.filter((model) => model === 'gemini-4-hydrogen')).toHaveLength(1)
+    const jobs = (await queue.list()).filter((job) => job.kind === 'extract-page')
+    expect(jobs.every((job) => job.status === 'completed' && job.model === 'gemini-3.8-flash')).toBe(true)
+    const view = await settings.getAISettings()
+    expect(view.exhaustedModels.map((entry) => entry.model)).toEqual(['gemini-4-hydrogen'])
+
+    // When every free model is used up, the message says when to come back.
+    app.provider.textResponder = () => {
+      throw new AppError('QUOTA', undefined, 'per day', daily)
+    }
+    await notes.importPage(document.id, await file('q4.jpg'))
+    await pipeline.process(document.id)
+    await queue.whenIdle()
+    const failed = (await queue.list())[0]
+    expect(failed).toMatchObject({ status: 'failed', errorCode: 'QUOTA' })
+    expect(failed.errorMessage).toContain('Every free model has used its daily quota')
   })
 })
 

@@ -149,6 +149,7 @@ function createHandlers(runtime: Runtime): Handlers {
     'ai.registry': async ({ provider }) => settings.registry(provider),
     'ai.setFreeMode': ({ enabled }) => settings.setFreeMode(enabled),
     'ai.setAutoSelect': ({ enabled }) => settings.setAutoSelect(enabled),
+    'ai.setQuotaFallback': ({ enabled }) => settings.setQuotaFallback(enabled),
 
     'settings.getGeneral': () => settings.getGeneral(),
     'settings.setGeneral': (input) => settings.setGeneral(input),

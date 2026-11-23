@@ -284,6 +284,7 @@ export const ipcContract = {
   'ai.registry': channel<FreeModelEntry[]>()(z.object({ provider })),
   'ai.setFreeMode': channel<AISettingsView>()(z.object({ enabled: z.boolean() })),
   'ai.setAutoSelect': channel<AISettingsView>()(z.object({ enabled: z.boolean() })),
+  'ai.setQuotaFallback': channel<AISettingsView>()(z.object({ enabled: z.boolean() })),
 
   'settings.getGeneral': channel<GeneralSettings>()(none),
   'settings.setGeneral': channel<GeneralSettings>()(generalSettings),

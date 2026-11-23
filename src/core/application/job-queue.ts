@@ -51,6 +51,7 @@ export interface EnqueueInput {
 const TRANSIENT = new Set(['PROVIDER_UNAVAILABLE', 'TIMEOUT', 'NETWORK'])
 const MAX_RATE_LIMIT_RETRIES = 40
 const MAX_INVALID_OUTPUT_RETRIES = 1
+const MAX_MODEL_SWITCHES = 12
 export const DEFAULT_RETRY_DELAYS_MS = [5_000, 15_000, 30_000, 60_000, 60_000, 90_000, 120_000]
 const toJob = (row: typeof processingJobs.$inferSelect): ProcessingJob => ({
   ...row,
@@ -240,7 +241,7 @@ export class JobQueue {
       }
     }
     try {
-      const ai = await this.settings.requireActive(runner.operationFor(job.kind))
+      let ai = await this.settings.requireActive(runner.operationFor(job.kind))
       job = await this.update(jobId, {
         status: 'processing',
         stage: 'preparing',
@@ -251,7 +252,7 @@ export class JobQueue {
       })
       await runner.markTarget(job.kind, job.targetId, 'processing')
 
-      const attempts = { rateLimit: 0, transient: 0, invalidOutput: 0 }
+      const attempts = { rateLimit: 0, transient: 0, invalidOutput: 0, modelSwitches: 0 }
       for (;;) {
         try {
           await runner.run(job, ai, context)
@@ -259,6 +260,23 @@ export class JobQueue {
         } catch (error) {
           const appError = toAppError(error)
           if (controller.signal.aborted) throw error
+          // Daily quota used up, or a model this key cannot use: the settings now resolve another verified free
+          // model (when allowed); continue the same task with it. The model used is recorded on the task.
+          if ((appError.code === 'QUOTA' || appError.code === 'MODEL_NOT_FOUND') && attempts.modelSwitches++ < MAX_MODEL_SWITCHES) {
+            let next: ActiveAI | null = null
+            try {
+              next = await this.settings.requireActive(runner.operationFor(job.kind))
+            } catch (resolveError) {
+              // No model left: its message says when the quotas come back, which is the useful one to show.
+              if (toAppError(resolveError).code === 'QUOTA') throw resolveError
+            }
+            if (next && next.config.model !== ai.config.model) {
+              this.ctx.logger.info(`Job ${job.id}: ${ai.config.model} unavailable (${appError.code}), continuing with ${next.config.model}`)
+              ai = next
+              job = await this.update(jobId, { provider: ai.provider, model: ai.config.model })
+              continue
+            }
+          }
           let delay: number | undefined
           if (appError.code === 'RATE_LIMIT') {
             // The rate gate already holds the next request until the provider's window reopens.

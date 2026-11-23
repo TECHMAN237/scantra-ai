@@ -22,9 +22,11 @@ const AI_KEY = 'ai'
 interface AIPreferences {
   freeMode: boolean
   autoSelectModel: boolean
+  /** Free Mode only: when a free model's daily quota is used up, continue with the next verified free model. */
+  quotaFallback: boolean
 }
 
-const DEFAULT_AI_PREFERENCES: AIPreferences = { freeMode: true, autoSelectModel: true }
+const DEFAULT_AI_PREFERENCES: AIPreferences = { freeMode: true, autoSelectModel: true, quotaFallback: true }
 
 export type AIOperation = FreeModelEntry['operations'][number]
 
@@ -77,6 +79,16 @@ export class SettingsService {
     return this.getAISettings()
   }
 
+  async setQuotaFallback(enabled: boolean): Promise<AISettingsView> {
+    await this.writeSetting(AI_KEY, { ...(await this.getAIPreferences()), quotaFallback: enabled })
+    return this.getAISettings()
+  }
+
+  /** Time until which a model cannot be used (daily quota used up), or null. */
+  private exhaustedUntil(provider: ProviderId, model: string): number | null {
+    return this.ctx.providers.gate.exhaustedUntilOf(`${provider}:${model}`)
+  }
+
   // ---------- provider rows ----------
 
   private async row(provider: ProviderId) {
@@ -125,6 +137,8 @@ export class SettingsService {
       providers,
       freeMode: preferences.freeMode,
       autoSelectModel: preferences.autoSelectModel,
+      quotaFallback: preferences.quotaFallback,
+      exhaustedModels: this.ctx.providers.gate.exhaustedModels().map(({ key, until }) => ({ model: key.slice(key.indexOf(':') + 1), until })),
       secureStorageAvailable: this.ctx.cipher.isAvailable()
     }
   }
@@ -213,6 +227,28 @@ export class SettingsService {
       throw new AppError('AI_NOT_CONFIGURED', 'No AI model is selected. Choose a model in Settings › AI Configuration.')
     }
     new FreeModelPolicy(settings.freeMode).assertAllowed(provider, model)
+
+    // Daily quota used up: with Free Mode on, continue with the best verified free model that still has quota.
+    // Only free models are candidates, so this never moves to a paid model.
+    const until = this.exhaustedUntil(provider, model)
+    if (until !== null) {
+      const { quotaFallback } = await this.getAIPreferences()
+      const candidates = new Set(freeModelsFor(provider).filter((entry) => this.exhaustedUntil(provider, entry.id) === null).map((entry) => entry.id))
+      const next = settings.freeMode && quotaFallback ? bestFreeModel(provider, operation, candidates) : null
+      if (!next) {
+        const resets = Math.min(until, ...freeModelsFor(provider).map((entry) => this.exhaustedUntil(provider, entry.id) ?? until))
+        const time = new Date(resets).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+        throw new AppError(
+          'QUOTA',
+          settings.freeMode && quotaFallback
+            ? `Every free model has used its daily quota for your API key. Quotas come back around ${time}; then use "Retry failed".`
+            : `The daily quota of ${model} is used up until about ${time}. Turn on "Continue with another free model" in Settings › AI Configuration, or retry after that time.`,
+          `all models exhausted for ${provider}`,
+          { retryAfterMs: resets - Date.now() }
+        )
+      }
+      model = next.id
+    }
     return { provider, config: { apiKey: config.apiKey, model } }
   }
 

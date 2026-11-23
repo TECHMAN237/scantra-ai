@@ -10,6 +10,8 @@ describe('provider rate-limit answers', () => {
     expect(rateLimitHints(GEMINI_PER_MINUTE, null)).toEqual({ retryAfterMs: 44_809, requestsPerMinute: 5 })
     expect(rateLimitHints('{"error":"busy"}', '12')).toEqual({ retryAfterMs: 12_000 })
     expect(rateLimitHints('{"error":"busy"}', null)).toBeUndefined()
+    // The daily-quota answer gives the wait in hours and minutes, and no per-minute limit.
+    expect(rateLimitHints('limit: 20, description: requests per day limit exceeded. Please retry in 13h20m59.965s.', null)).toEqual({ retryAfterMs: 48_059_965 })
   })
 })
 

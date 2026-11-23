@@ -12,6 +12,8 @@ export class RateGate {
   private readonly sent = new Map<string, number[]>()
   private readonly limits = new Map<string, number>()
   private readonly cooldownUntil = new Map<string, number>()
+  /** Models whose daily quota is used up (or that this account cannot use), until the given time. */
+  private readonly exhaustedUntil = new Map<string, number>()
 
   constructor(
     private readonly options: { windowMs: number; defaultCooldownMs: number; now: () => number } = {
@@ -50,6 +52,29 @@ export class RateGate {
     } finally {
       if (waited) onWait?.(false)
     }
+  }
+
+  /** Remembers that a model cannot be used before `until` (daily quota used up, or not available to this key). */
+  markExhausted(key: string, until: number): void {
+    this.exhaustedUntil.set(key, Math.max(this.exhaustedUntil.get(key) ?? 0, until))
+  }
+
+  /** Time until which the model is unusable, or null when it can be used now. */
+  exhaustedUntilOf(key: string): number | null {
+    const until = this.exhaustedUntil.get(key)
+    if (until === undefined || until <= this.options.now()) {
+      this.exhaustedUntil.delete(key)
+      return null
+    }
+    return until
+  }
+
+  /** Every model currently unusable, for display. */
+  exhaustedModels(): { key: string; until: number }[] {
+    return [...this.exhaustedUntil.keys()].flatMap((key) => {
+      const until = this.exhaustedUntilOf(key)
+      return until === null ? [] : [{ key, until }]
+    })
   }
 
   /** Records a refusal: pause this model for the time the provider asked, and remember its limit. */
@@ -112,12 +137,19 @@ export class GatedProvider implements AIProvider {
 
   private async paced<T>(request: AIRequest, config: ProviderConfig, call: () => Promise<T>): Promise<T> {
     const key = `${this.inner.id}:${config.model ?? ''}`
+    // A model known to be used up for the day is not asked again: that would only spend time.
+    const exhausted = this.gate.exhaustedUntilOf(key)
+    if (exhausted !== null) throw new AppError('QUOTA', undefined, `${key} quota used up until ${new Date(exhausted).toISOString()}`, { retryAfterMs: exhausted - Date.now() })
     await this.gate.acquire(key, request.signal, request.onWait)
     try {
       return await call()
     } catch (error) {
       const appError = toAppError(error)
       if (appError.code === 'RATE_LIMIT') this.gate.penalize(key, appError.hints)
+      // Daily quota: unusable until the reset time the provider gives (nothing is assumed when it gives none).
+      // A model this key cannot use: skipped for a day.
+      if (appError.code === 'QUOTA' && appError.hints?.retryAfterMs) this.gate.markExhausted(key, Date.now() + appError.hints.retryAfterMs)
+      if (appError.code === 'MODEL_NOT_FOUND') this.gate.markExhausted(key, Date.now() + 24 * 3_600_000)
       throw error
     }
   }

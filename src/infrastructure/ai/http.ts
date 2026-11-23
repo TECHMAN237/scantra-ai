@@ -26,13 +26,19 @@ export function classifyHttpError(status: number, body: string): ErrorCode {
   return 'UNKNOWN'
 }
 
+/** "13h20m59.9s", "44.8s", "2m" → seconds (0 when unreadable). */
+function duration(text: string | undefined): number {
+  if (!text) return 0
+  const part = (unit: string) => Number(new RegExp(`([\\d.]+)${unit}`).exec(text)?.[1] ?? 0)
+  return part('h') * 3600 + part('m(?!s)') * 60 + part('s')
+}
+
 /** Reads the wait time and per-minute limit a provider reports in a 429/503 answer. */
 export function rateLimitHints(body: string, retryAfterHeader: string | null): RateLimitHints | undefined {
   const hints: RateLimitHints = {}
   const seconds =
-    Number(/retry in ([\d.]+)\s*s/i.exec(body)?.[1]) ||
+    duration(/(?:retry|try again) in ((?:[\d.]+h)?(?:[\d.]+m(?!s))?(?:[\d.]+s)?)/i.exec(body)?.[1]) ||
     Number(/"retryDelay"\s*:\s*"([\d.]+)s"/i.exec(body)?.[1]) ||
-    Number(/try again in ([\d.]+)\s*s/i.exec(body)?.[1]) ||
     Number(retryAfterHeader)
   if (seconds > 0) hints.retryAfterMs = Math.ceil(seconds * 1000)
   if (/per ?minute|perminute/i.test(body)) {
