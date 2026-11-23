@@ -1,0 +1,34 @@
+appId: ai.scantra.desktop
+productName: Scantra AI
+directories:
+  output: dist
+  buildResources: build
+files:
+  - out/**
+  - drizzle/**
+  - package.json
+extraResources:
+  - from: node_modules/katex/dist
+    to: katex
+    filter:
+      - katex.min.css
+      - fonts/*.woff2
+asarUnpack:
+  - node_modules/sharp/**
+  - node_modules/@img/**
+  - node_modules/@libsql/**
+  - node_modules/libsql/**
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  # No code-signing certificate is configured for this MVP build.
+  signAndEditExecutable: false
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  shortcutName: Scantra AI
+  artifactName: Scantra-AI-Setup-${version}.${ext}
+npmRebuild: false

@@ -1,0 +1,20 @@
+{
+  "version": "7",
+  "dialect": "sqlite",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "6",
+      "when": 1794963888964,
+      "tag": "0000_nappy_jigsaw",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1794995953644,
+      "tag": "0001_document_intelligence",
+      "breakpoints": true
+    }
+  ]
+}

@@ -1,0 +1,478 @@
+@import 'tailwindcss';
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Design tokens. Components only use the semantic names declared in @theme below. */
+:root {
+  --bg: #f6f6fa;
+  --fg: #16172b;
+  --card: #ffffff;
+  --muted: #f0f0f6;
+  --muted-fg: #676a82;
+  --border: #e3e4ee;
+  --input: #d6d8e5;
+  --primary: #6541f2;
+  --primary-hover: #5733df;
+  --primary-fg: #ffffff;
+  --accent: #efebff;
+  --accent-fg: #4b2bc4;
+  --destructive: #d43a4c;
+  --destructive-soft: #fdecee;
+  --success: #17875a;
+  --success-soft: #e5f6ee;
+  --warning: #b26a00;
+  --warning-soft: #fff3dc;
+  --sidebar: #12132a;
+  --sidebar-fg: #e9e9f6;
+  --sidebar-muted: #8c8fb0;
+  --sidebar-accent: #23254a;
+  --sidebar-border: #24264a;
+  --canvas: #e9e9f1;
+  --shadow: 0 1px 2px rgb(20 20 50 / 0.05), 0 4px 16px rgb(20 20 50 / 0.05);
+}
+
+.dark {
+  --bg: #0e0f18;
+  --fg: #ececf6;
+  --card: #171826;
+  --muted: #1f2032;
+  --muted-fg: #9a9cb6;
+  --border: #2a2b40;
+  --input: #35374f;
+  --primary: #7c5cff;
+  --primary-hover: #8d70ff;
+  --primary-fg: #ffffff;
+  --accent: #272247;
+  --accent-fg: #c3b4ff;
+  --destructive: #f0667a;
+  --destructive-soft: #3a1c24;
+  --success: #4cc790;
+  --success-soft: #16302a;
+  --warning: #e6a43c;
+  --warning-soft: #33290f;
+  --sidebar: #0a0b14;
+  --sidebar-fg: #e9e9f6;
+  --sidebar-muted: #8588a6;
+  --sidebar-accent: #1c1d33;
+  --sidebar-border: #1c1d33;
+  --canvas: #0a0b12;
+  --shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 4px 16px rgb(0 0 0 / 0.25);
+}
+
+@theme inline {
+  --color-background: var(--bg);
+  --color-foreground: var(--fg);
+  --color-card: var(--card);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-fg);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-primary-foreground: var(--primary-fg);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-fg);
+  --color-destructive: var(--destructive);
+  --color-destructive-soft: var(--destructive-soft);
+  --color-success: var(--success);
+  --color-success-soft: var(--success-soft);
+  --color-warning: var(--warning);
+  --color-warning-soft: var(--warning-soft);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-fg);
+  --color-sidebar-muted: var(--sidebar-muted);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-canvas: var(--canvas);
+  --shadow-card: var(--shadow);
+  --font-sans: 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --font-mono: 'Cascadia Code', Consolas, ui-monospace, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+  * {
+    border-color: var(--border);
+  }
+  button {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: not-allowed;
+  }
+  :focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+  }
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--muted-fg) 35%, transparent);
+    border-radius: 8px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: color-mix(in srgb, var(--muted-fg) 60%, transparent);
+  }
+  img {
+    -webkit-user-drag: none;
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes overlay-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes dialog-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -48%) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+@utility animate-fade-in {
+  animation: fade-in 0.18s ease-out;
+}
+@utility animate-overlay-in {
+  animation: overlay-in 0.15s ease-out;
+}
+@utility animate-dialog-in {
+  animation: dialog-in 0.18s ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Rich text editor content (Tiptap) and rendered Markdown. */
+.prose-editor {
+  outline: none;
+  min-height: 100%;
+  font-size: 14.5px;
+  line-height: 1.65;
+}
+.prose-editor > * + * {
+  margin-top: 0.7em;
+}
+.prose-editor h1 {
+  font-size: 1.6em;
+  font-weight: 700;
+  line-height: 1.25;
+  margin-top: 1.1em;
+}
+.prose-editor h2 {
+  font-size: 1.3em;
+  font-weight: 650;
+  line-height: 1.3;
+  margin-top: 1.1em;
+}
+.prose-editor h3 {
+  font-size: 1.1em;
+  font-weight: 650;
+  margin-top: 1em;
+}
+.prose-editor > :first-child {
+  margin-top: 0;
+}
+.prose-editor ul {
+  list-style: disc;
+  padding-left: 1.5em;
+}
+.prose-editor ol {
+  list-style: decimal;
+  padding-left: 1.5em;
+}
+.prose-editor li > p {
+  margin: 0.15em 0;
+}
+.prose-editor blockquote {
+  border-left: 3px solid var(--border);
+  padding-left: 1em;
+  color: var(--muted-fg);
+}
+.prose-editor code {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  background: var(--muted);
+  padding: 0.1em 0.35em;
+  border-radius: 4px;
+}
+.prose-editor pre {
+  background: var(--muted);
+  padding: 0.8em 1em;
+  border-radius: 8px;
+  overflow-x: auto;
+}
+.prose-editor pre code {
+  background: none;
+  padding: 0;
+}
+.prose-editor hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 1.2em 0;
+}
+.prose-editor table {
+  border-collapse: collapse;
+  width: 100%;
+  table-layout: fixed;
+}
+.prose-editor th,
+.prose-editor td {
+  border: 1px solid var(--border);
+  padding: 0.35em 0.6em;
+  vertical-align: top;
+  text-align: left;
+}
+.prose-editor th {
+  background: var(--muted);
+  font-weight: 600;
+}
+.prose-editor .review-marker {
+  background: var(--warning-soft);
+  color: var(--warning);
+  border-radius: 4px;
+  padding: 0.05em 0.2em;
+  box-shadow: inset 0 -1px 0 var(--warning);
+}
+.prose-editor p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  color: var(--muted-fg);
+  float: left;
+  height: 0;
+  pointer-events: none;
+}
+
+/* Math nodes (KaTeX) in the editor. */
+.prose-editor .math-node {
+  position: relative;
+}
+.prose-editor .math-inline {
+  display: inline-block;
+  vertical-align: baseline;
+}
+.prose-editor .math-block {
+  display: block;
+  margin: 0.9em 0;
+  text-align: center;
+}
+.prose-editor .math-render {
+  display: inline-block;
+  padding: 0.05em 0.25em;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: background-color 0.12s;
+}
+.prose-editor .math-block .math-render {
+  display: block;
+  padding: 0.4em 0.6em;
+  overflow-x: auto;
+}
+.prose-editor .math-render:hover,
+.prose-editor .math-selected .math-render {
+  background: var(--accent);
+}
+.prose-editor .math-popover {
+  position: absolute;
+  z-index: 20;
+  top: 100%;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 260px;
+  max-width: 520px;
+  margin-top: 4px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+  box-shadow: var(--shadow);
+  white-space: normal;
+}
+.prose-editor .math-block .math-popover {
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(520px, 100%);
+}
+.prose-editor .math-popover textarea {
+  width: 100%;
+  resize: vertical;
+  padding: 6px 8px;
+  border: 1px solid var(--input);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.5;
+  outline: none;
+}
+.prose-editor .math-popover textarea:focus {
+  border-color: var(--primary);
+}
+.prose-editor .math-popover-hint {
+  font-size: 11px;
+  color: var(--muted-fg);
+}
+.prose-editor .katex-error {
+  color: var(--destructive);
+}
+
+/* Semantic blocks (callouts). */
+.prose-editor .callout {
+  margin: 0.9em 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--primary);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--muted) 55%, transparent);
+  overflow: hidden;
+}
+.prose-editor .callout-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--muted) 80%, transparent);
+}
+.prose-editor .callout-kind {
+  flex: none;
+  border: none;
+  background: transparent;
+  color: var(--fg);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+.prose-editor .callout-title {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--fg);
+  font-size: 13px;
+  font-weight: 600;
+  outline: none;
+}
+.prose-editor .callout-title::placeholder {
+  color: var(--muted-fg);
+  font-weight: 400;
+}
+.prose-editor .callout-body {
+  padding: 8px 12px;
+}
+.prose-editor .callout-body > * + * {
+  margin-top: 0.6em;
+}
+.prose-editor .callout--definition {
+  border-left-color: var(--primary);
+}
+.prose-editor .callout--theorem,
+.prose-editor .callout--proof {
+  border-left-color: var(--accent-fg);
+}
+.prose-editor .callout--example {
+  border-left-color: var(--success);
+}
+.prose-editor .callout--note {
+  border-left-color: var(--muted-fg);
+}
+.prose-editor .callout--warning {
+  border-left-color: var(--warning);
+  background: color-mix(in srgb, var(--warning-soft) 70%, transparent);
+}
+.prose-editor .callout--margin {
+  border-left-color: var(--warning);
+  border-left-style: dashed;
+  background: color-mix(in srgb, var(--warning-soft) 45%, transparent);
+}
+.prose-editor .callout--ai-suggestion {
+  border: 2px dashed var(--destructive);
+  background: color-mix(in srgb, var(--destructive-soft) 60%, transparent);
+}
+.prose-editor .callout--ai-suggestion .callout-header {
+  background: var(--destructive-soft);
+}
+.prose-editor .callout--ai-suggestion .callout-kind {
+  color: var(--destructive);
+}
+
+/* Diagrams redrawn by the AI: the SVG source stays editable but compact, the drawing is shown under it. */
+.prose-editor pre:has(> code.language-svg) {
+  max-height: 7.5rem;
+  overflow: auto;
+  font-size: 11px;
+  opacity: 0.8;
+}
+.prose-editor .diagram-preview {
+  margin: 0.4em 0 1em;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #ffffff;
+  text-align: center;
+}
+.prose-editor .diagram-preview img {
+  display: inline-block;
+  max-width: 100%;
+  height: auto;
+}
+.prose-editor .diagram-preview--invalid {
+  background: var(--destructive-soft);
+  color: var(--destructive);
+  font-size: 12px;
+  text-align: left;
+}
+
+/* Find-in-page matches. */
+.prose-editor .find-match {
+  background: color-mix(in srgb, var(--warning) 28%, transparent);
+  border-radius: 3px;
+}
+.prose-editor .find-match-current {
+  background: color-mix(in srgb, var(--primary) 32%, transparent);
+  box-shadow: 0 0 0 1px var(--primary);
+}
