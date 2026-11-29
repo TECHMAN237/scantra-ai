@@ -164,6 +164,21 @@
     transform: translate(-50%, -50%) scale(1);
   }
 }
+/* Light sweep across the transformation progress bar while it runs. */
+@keyframes shimmer {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  [class*='animate-[shimmer'] {
+    animation: none;
+  }
+}
+
 @utility animate-fade-in {
   animation: fade-in 0.18s ease-out;
 }
@@ -423,6 +438,18 @@
 .prose-editor .callout--warning {
   border-left-color: var(--warning);
   background: color-mix(in srgb, var(--warning-soft) 70%, transparent);
+}
+.prose-editor .callout--exercise {
+  border-left-color: var(--primary);
+  background: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.prose-editor .callout--solution {
+  border-left-color: var(--muted-fg);
+  border-left-style: dashed;
+}
+.prose-editor .callout--correction {
+  border-left-color: var(--success);
+  background: color-mix(in srgb, var(--success-soft) 55%, transparent);
 }
 .prose-editor .callout--margin {
   border-left-color: var(--warning);

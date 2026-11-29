@@ -1,5 +1,6 @@
 import type { DocumentKind, NotesProcessingOptions, PageAnalysis, ProcessingMode } from '@shared/types'
 import { LANGUAGES } from '@shared/constants'
+import { ACADEMIC_OUTPUT_FORMAT, ACADEMIC_SYSTEM_INSTRUCTION } from './academic-instruction'
 
 /**
  * Prompt builders for the Intelligent Notes pipeline. Pure functions: the preview shown to the user is the
@@ -109,6 +110,12 @@ const MODE_OPERATIONS: Record<ProcessingMode, { name: string; instruction: strin
     { name: 'Language correction', instruction: 'Correct spelling, grammar and punctuation while keeping the meaning and terminology.' },
     { name: 'Structuring', instruction: 'Organise the content into headings, sections, lists and :::definition / :::theorem / :::example / :::proof blocks.' },
     { name: 'Learning notes', instruction: 'Improve the pedagogical flow: group related ideas, make the progression explicit, add a one-line :::note block that clarifies a step ONLY when the page itself leaves it implicit. Any sentence you add that is not on the page must be inside a :::ai-suggestion block, never in the body.' }
+  ],
+  academic: [
+    { name: 'Handwriting interpretation', instruction: 'Read every word of the page, using the context of the course for difficult handwriting; flag what stays ambiguous.' },
+    { name: 'Academic reconstruction', instruction: 'Rewrite the full content in clear, correct academic language with a logical structure, keeping every detail and the professor\'s progression. Do not summarise.' },
+    { name: 'Exercise verification', instruction: 'For each exercise or example: reconstruct the question, keep the handwritten solution as written, verify it independently and give the corrected solution with an explanation when it is wrong.' },
+    { name: 'Technical accuracy', instruction: 'Recheck formulas, calculations, algorithms and code; write mathematics in LaTeX.' }
   ]
 }
 
@@ -125,7 +132,7 @@ export function describeNotesOperations(options: NotesProcessingOptions): BuiltP
 
 /** Output format of the extraction prompt; the margin block is described only when margin notes are enabled. */
 export function notesOutputFormat(options: NotesProcessingOptions): string {
-  return options.marginNotes ? `${NOTES_OUTPUT_FORMAT}\n${MARGIN_OUTPUT_FORMAT}` : NOTES_OUTPUT_FORMAT
+  return [NOTES_OUTPUT_FORMAT, ...(options.mode === 'academic' ? [ACADEMIC_OUTPUT_FORMAT] : []), ...(options.marginNotes ? [MARGIN_OUTPUT_FORMAT] : [])].join('\n')
 }
 
 // ---------- Stage 1: page analysis ----------
@@ -224,19 +231,38 @@ export interface NotesPromptInput {
     thisPage?: PageAnalysis | null
     previous?: PageAnalysis | null
     next?: PageAnalysis | null
+    /** Shared document context of a whole-document transformation, built from the pages already reconstructed. */
+    document?: DocumentContext
   }
+}
+
+/** What the pages already reconstructed tell the next one: where we are in the course, and how the last page ended. */
+export interface DocumentContext {
+  /** Headings reconstructed so far, in order (the most recent last). */
+  outline: string[]
+  /** Titles of the definitions and theorems already established. */
+  established: string[]
+  /** The end of the previous page's reconstruction, verbatim. */
+  previousTail: string
+  /** True when the previous page stopped in the middle of a sentence. */
+  previousEndsMidSentence: boolean
+  /** Kind of the block the previous page was in when it ended (an exercise left open, for example). */
+  previousOpenBlock: string | null
 }
 
 /** Builds the extraction prompt for one page. Deterministic: same inputs, same text. */
 export function buildNotesPrompt(input: NotesPromptInput): BuiltPrompt {
   const operations = describeNotesOperations(input.options)
-  const system = [
-    'You are a meticulous transcription assistant inside Scantra AI, a document digitisation tool.',
-    'You receive a photograph or scan of one handwritten or printed page and reconstruct it as a clean, structured document page.',
-    coreRules(input.options.redrawDiagrams),
-    MATH_RULES,
-    ...(input.options.redrawDiagrams ? [DIAGRAM_RULES] : [])
-  ].join('\n')
+  const system =
+    input.options.mode === 'academic'
+      ? [ACADEMIC_SYSTEM_INSTRUCTION, ...(input.options.redrawDiagrams ? [DIAGRAM_RULES] : [])].join('\n\n')
+      : [
+          'You are a meticulous transcription assistant inside Scantra AI, a document digitisation tool.',
+          'You receive a photograph or scan of one handwritten or printed page and reconstruct it as a clean, structured document page.',
+          coreRules(input.options.redrawDiagrams),
+          MATH_RULES,
+          ...(input.options.redrawDiagrams ? [DIAGRAM_RULES] : [])
+        ].join('\n')
 
   const language = languageLabel(input.language)
   const lines = [
@@ -256,6 +282,20 @@ export function buildNotesPrompt(input: NotesPromptInput): BuiltPrompt {
     lines.push('If the page starts mid-sentence, continue directly without adding a heading.')
   }
   if (ctx?.next) lines.push(`Next page starts with: "${ctx.next.firstWords}" — do not complete sentences that continue there.`)
+
+  const doc = ctx?.document
+  if (doc) {
+    lines.push('', 'Document context (pages already reconstructed — this page continues them):')
+    if (doc.outline.length) lines.push(`- Sections so far: ${doc.outline.slice(-15).join(' › ')}`)
+    if (doc.established.length) lines.push(`- Already defined (do not redefine, refer to them): ${doc.established.slice(-20).join('; ')}`)
+    if (doc.previousTail) lines.push(`- The previous page ends with:\n"""\n${doc.previousTail}\n"""`)
+    if (doc.previousOpenBlock) {
+      lines.push(`- The previous page stopped inside a ${doc.previousOpenBlock} block: if this page continues it, open a :::${doc.previousOpenBlock} block titled "(continued)" and go on from where it stopped.`)
+    } else if (doc.previousEndsMidSentence) {
+      lines.push('- The previous page stopped mid-sentence: start with the rest of that sentence, with no heading before it.')
+    }
+    lines.push('- Continue the course seamlessly: do not repeat the headings, definitions or text above; start a new heading only when this page starts a new topic.')
+  }
 
   lines.push('', 'Operations:')
   operations.forEach((op, index) => lines.push(`${index + 1}. ${op.name}: ${op.instruction}`))

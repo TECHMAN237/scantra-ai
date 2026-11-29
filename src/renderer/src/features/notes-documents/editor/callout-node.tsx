@@ -1,18 +1,9 @@
 import { Node, mergeAttributes } from '@tiptap/core'
 import { NodeViewContent, NodeViewWrapper, ReactNodeViewRenderer, type ReactNodeViewProps } from '@tiptap/react'
-import { AI_SUGGESTION_LABEL, CALLOUT_KINDS, MARGIN_NOTES_LABEL, type CalloutKind } from '@shared/constants'
+import { CALLOUT_KINDS, CALLOUT_LABELS as SHARED_CALLOUT_LABELS, type CalloutKind } from '@shared/constants'
 import { cn } from '@/lib/utils'
 
-export const CALLOUT_LABELS: Record<CalloutKind, string> = {
-  definition: 'Definition',
-  theorem: 'Theorem',
-  example: 'Example',
-  proof: 'Proof',
-  note: 'Note',
-  warning: 'Warning',
-  margin: MARGIN_NOTES_LABEL,
-  'ai-suggestion': AI_SUGGESTION_LABEL
-}
+export const CALLOUT_LABELS: Record<CalloutKind, string> = SHARED_CALLOUT_LABELS
 
 const isKind = (value: string): value is CalloutKind => (CALLOUT_KINDS as readonly string[]).includes(value)
 const asKind = (value: unknown): CalloutKind => (typeof value === 'string' && isKind(value) ? value : 'note')
@@ -59,7 +50,8 @@ function CalloutView({ node, updateAttributes, editor }: ReactNodeViewProps) {
   )
 }
 
-const OPENING = /^:::(definition|theorem|example|proof|note|warning|margin|ai-suggestion)(?:[ \t]+([^\n]*?))?[ \t]*(?:\n|$)/
+const KIND_PATTERN = CALLOUT_KINDS.join('|')
+const OPENING = new RegExp(`^:::(${KIND_PATTERN})(?:[ \\t]+([^\\n]*?))?[ \\t]*(?:\\n|$)`)
 
 /**
  * Semantic block `:::kind Optional title … :::`. Nests paragraphs, lists and math; the Markdown round-trip keeps the
@@ -89,7 +81,7 @@ export const Callout = Node.create({
   markdownTokenizer: {
     name: 'callout',
     level: 'block',
-    start: (src) => src.search(/^:::(?:definition|theorem|example|proof|note|warning|margin|ai-suggestion)(?:\s|$)/m),
+    start: (src) => src.search(new RegExp(`^:::(?:${KIND_PATTERN})(?:\\s|$)`, 'm')),
     tokenize(src, _tokens, lexer) {
       const opening = OPENING.exec(src)
       if (!opening) return undefined

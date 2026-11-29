@@ -1,51 +1,45 @@
-import type { DocumentPage, PipelineStatus } from '@shared/types'
+import type { ConversionStatus, JobStage } from '@shared/types'
+import { TRANSFORM_STAGES } from '@shared/constants'
 
 /**
- * Overall progress of a one-shot conversion, as one percentage the user can follow. The bar is split by work:
- * reading the PDF and importing its pages, transcribing every page with the AI (most of the time), then rendering
- * the final PDF. Every part is measured from real state — page statuses and the stage of running jobs.
+ * What the transformation screen shows: ONE percentage and ONE message for the whole document. Both come from the
+ * backend job (its stage and its measured progress); the screen never invents progress. The import of the file
+ * (reading the PDF into page images, before the job exists) fills the start of the preparation range.
  */
 
-/** Share of the bar used by reading the PDF and importing its pages (done in the renderer before conversion starts). */
-export const IMPORT_SHARE = 0.15
-/** Share of the bar used by rendering the final PDF. */
-export const RENDER_SHARE = 0.05
-const TRANSCRIBE_SHARE = 1 - IMPORT_SHARE - RENDER_SHARE
+/** Share of the bar used by the import, before the backend job starts: the first part of "preparation". */
+export const IMPORT_SHARE = TRANSFORM_STAGES.preparing.to * 0.8
 
-export type ConversionPhase = 'transcribing' | 'generating' | 'done' | 'failed' | 'interrupted'
-
-export interface ConversionProgress {
-  /** Between 0 and 1. */
-  value: number
-  phase: ConversionPhase
-  /** Pages transcribed so far. */
-  transcribed: number
-  total: number
-  /** Pages whose transcription failed. */
-  failed: number
-}
-
-/** Progress of the import step, as a share of the whole bar: `fraction` is the share of the import already done. */
 export const importProgress = (fraction: number): number => IMPORT_SHARE * Math.max(0, Math.min(1, fraction))
 
-export function conversionProgress(
-  pages: Pick<DocumentPage, 'id' | 'status'>[],
-  status: Pick<PipelineStatus, 'activeJobs' | 'conversion'>,
-  hasPdfVersion: boolean
-): ConversionProgress {
-  const total = pages.length
-  const transcribed = pages.filter((page) => page.status === 'processed').length
-  const failed = pages.filter((page) => page.status === 'failed').length
-  const running = new Map(status.activeJobs.filter((job) => job.kind === 'extract-page').map((job) => [job.targetId, job.progress]))
-  const pageShare = (page: Pick<DocumentPage, 'id' | 'status'>) => (page.status === 'processed' ? 1 : Math.max(0, Math.min(0.95, running.get(page.id) ?? 0)))
-  const transcription = total ? pages.reduce((sum, page) => sum + pageShare(page), 0) / total : 0
-  const transcribing = IMPORT_SHARE + TRANSCRIBE_SHARE * transcription
+export type TransformPhase = 'running' | 'done' | 'failed' | 'interrupted' | 'none'
 
-  const phase: ConversionPhase = status.conversion?.state ?? (total > 0 && transcribed === total && hasPdfVersion ? 'done' : 'interrupted')
-  if (phase === 'done') return { value: 1, phase, transcribed, total, failed }
-  if (phase === 'generating') {
-    const render = status.activeJobs.find((job) => job.kind === 'generate-document')?.progress ?? 0
-    return { value: 1 - RENDER_SHARE + RENDER_SHARE * Math.min(0.95, render), phase, transcribed, total, failed }
-  }
-  return { value: transcribing, phase, transcribed, total, failed }
+/** Messages per backend stage. Reading and reconstruction happen in the same request, so they share messages. */
+const STAGE_MESSAGES: Partial<Record<JobStage, string[]>> = {
+  queued: ['Preparing your document…'],
+  preparing: ['Preparing your document…'],
+  reading: ['Analyzing handwritten content…', 'Understanding academic concepts…', 'Reconstructing lecture notes…', 'Verifying mathematical expressions…'],
+  verifying: ['Reviewing examples and exercises…', 'Correcting identified errors…'],
+  structuring: ['Organizing chapters and sections…'],
+  rendering: ['Generating your final PDF…'],
+  validating: ['Finalizing your document…'],
+  waiting_quota: ['Waiting for the AI quota — the transformation resumes automatically…']
+}
+
+export interface TransformDisplay {
+  phase: TransformPhase
+  /** 0 to 1. */
+  value: number
+  message: string
+}
+
+/** `tick` rotates between the messages of the current stage (they all describe work that stage really does). */
+export function transformDisplay(conversion: ConversionStatus | null, tick = 0): TransformDisplay {
+  if (!conversion) return { phase: 'none', value: 0, message: '' }
+  if (conversion.state === 'done') return { phase: 'done', value: 1, message: 'Your document is ready!' }
+  const messages = STAGE_MESSAGES[conversion.stage] ?? ['Transforming your document…']
+  const value = Math.min(0.99, Math.max(0, conversion.progress))
+  if (conversion.state === 'failed') return { phase: 'failed', value, message: conversion.error ?? 'The transformation stopped.' }
+  if (conversion.state === 'interrupted') return { phase: 'interrupted', value, message: 'The transformation was interrupted when Scantra AI closed.' }
+  return { phase: 'running', value, message: messages[tick % messages.length] }
 }

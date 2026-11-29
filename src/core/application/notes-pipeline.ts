@@ -1,5 +1,5 @@
-import { and, desc, eq } from 'drizzle-orm'
-import { documentAnalyses, documentGaps, documentPages } from '@infra/database/schema'
+import { and, desc, eq, inArray } from 'drizzle-orm'
+import { documentAnalyses, documentGaps, documentPages, documentVersions } from '@infra/database/schema'
 import { prepareForAI } from '@infra/storage/image'
 import type {
   ConversionStatus,
@@ -9,6 +9,7 @@ import type {
   GapStatus,
   GapSuggestion,
   JobKind,
+  NotesDocument,
   NotesProcessingOptions,
   PageAnalysis,
   PageStatus,
@@ -16,8 +17,11 @@ import type {
   ProcessingJob,
   PromptStageId
 } from '@shared/types'
-import { AppError } from '@shared/errors'
+import { LANGUAGES, TRANSFORM_STAGES } from '@shared/constants'
+import { AppError, toAppError } from '@shared/errors'
 import { normalizeNotesOutput } from '@core/notes/content'
+import { applyVerification, assembleDocument, documentContextFrom, findExercises, parseVerificationOutput, type ExerciseGroup } from '@core/notes/assemble'
+import { buildVerificationPrompt } from '@core/processing/academic-instruction'
 import {
   analysisInputHash,
   applyDetectedNumbers,
@@ -51,6 +55,9 @@ const toGap = (row: GapRow): GapAlert => ({
   createdAt: row.createdAt
 })
 
+/** Exercises verified per request: small enough for a complete, careful answer. */
+const VERIFICATION_BATCH = 8
+
 const freshHash = (row: PageRow): string => pageSourceHash(row.sha256, row.rotation)
 /** Identity of the analysis inputs from the CURRENT images: a rotated or replaced page changes it even before re-analysis. */
 const currentInputHash = (rows: PageRow[]): string =>
@@ -63,11 +70,6 @@ const hasFreshAnalysis = (row: PageRow): boolean => parseJson<PageAnalysis | nul
  * content hash so unchanged pages are never sent to the provider twice.
  */
 export class NotesPipeline implements JobRunner {
-  /** One-shot conversions of this session, by document id. */
-  private readonly conversions = new Map<string, ConversionStatus>()
-  /** Documents whose conversion is still queueing its pages: settling must wait until every page is queued. */
-  private readonly enqueuing = new Set<string>()
-
   constructor(
     private readonly ctx: AppContext,
     private readonly notes: NotesService,
@@ -78,7 +80,7 @@ export class NotesPipeline implements JobRunner {
   }
 
   operationFor(kind: JobKind): AIOperation {
-    return kind === 'extract-page' || kind === 'generate-document' ? 'notes' : 'analysis'
+    return kind === 'extract-page' || kind === 'generate-document' || kind === 'transform-document' ? 'notes' : 'analysis'
   }
 
   // ---------- Queueing ----------
@@ -120,62 +122,19 @@ export class NotesPipeline implements JobRunner {
   }
 
   /**
-   * One-shot conversion of a scanned document: every page that is not processed yet is transcribed in the current
-   * order (the import order, which for a PDF is the order of its pages), then the whole document is rendered as one
-   * PDF version. No reordering, no per-page review. Calling it again resumes a failed or cancelled conversion.
+   * Whole-document transformation of a scanned document: ONE job that reads and reconstructs every page in order with
+   * the shared document context, verifies the exercises, assembles the document and produces one validated PDF.
+   * Calling it again while it runs does nothing (no duplicate job); after a failure it resumes, reusing every page
+   * already reconstructed so no request is repeated.
    */
   async convert(documentId: string): Promise<{ queued: number }> {
     const document = await this.notes.get(documentId)
     await this.settings.requireActive('notes')
     const rows = await this.notes.pageRows(documentId)
     if (rows.length === 0) throw new AppError('VALIDATION', 'Import the pages of the document before converting it.')
-    const current = this.conversions.get(documentId)
-    if ((current?.state === 'transcribing' || current?.state === 'generating') && (await this.queue.activeJobsFor(documentId)).length > 0) {
-      return { queued: 0 }
-    }
-
-    this.conversions.set(documentId, { state: 'transcribing', startedAt: now(), versionId: null, error: null })
-    this.enqueuing.add(documentId)
-    let queued = 0
-    try {
-      for (const row of rows) {
-        if (row.status === 'processed') continue
-        if (await this.queue.hasActiveJob(row.id, 'extract-page')) continue
-        await this.queue.enqueue({ module: 'notes', kind: 'extract-page', targetId: row.id, parentId: documentId, label: `${document.title} — page ${row.position + 1}` })
-        queued++
-      }
-    } finally {
-      this.enqueuing.delete(documentId)
-    }
-    this.notes.changed(documentId)
-    // Pages may all be processed already (or have finished while others were being queued).
-    await this.settleConversion(documentId)
-    return { queued }
-  }
-
-  /**
-   * Moves a transcribing conversion forward once no page is left in the queue: on to the final PDF when every
-   * page is processed, otherwise to 'failed' so the user can resume. Safe to call from concurrent job completions.
-   */
-  private async settleConversion(documentId: string): Promise<void> {
-    const conversion = this.conversions.get(documentId)
-    if (!conversion || conversion.state !== 'transcribing' || this.enqueuing.has(documentId)) return
-    const active = await this.queue.activeJobsFor(documentId)
-    if (active.some((job) => job.kind === 'extract-page')) return
-    const rows = await this.notes.pageRows(documentId)
-    // Re-checked after the awaits, with no await before the state change: only one caller can move it forward.
-    if (this.conversions.get(documentId) !== conversion || conversion.state !== 'transcribing') return
-    const missing = rows.filter((row) => row.status !== 'processed').length
-    if (missing > 0) {
-      conversion.state = 'failed'
-      conversion.error = `${missing} of ${rows.length} page${rows.length === 1 ? '' : 's'} could not be transcribed. Resume the conversion to retry ${missing === 1 ? 'it' : 'them'}.`
-      this.notes.changed(documentId)
-      return
-    }
-    conversion.state = 'generating'
-    this.notes.changed(documentId)
-    const document = await this.notes.get(documentId)
-    await this.queue.enqueue({ module: 'notes', kind: 'generate-document', targetId: documentId, parentId: documentId, label: `${document.title} — build the final PDF` })
+    if (await this.queue.hasActiveJob(documentId, 'transform-document')) return { queued: 0 }
+    await this.queue.enqueue({ module: 'notes', kind: 'transform-document', targetId: documentId, parentId: documentId, label: `${document.title} — transform document` })
+    return { queued: 1 }
   }
 
   async suggestGap(gapId: string): Promise<void> {
@@ -189,11 +148,13 @@ export class NotesPipeline implements JobRunner {
   // ---------- Job execution ----------
 
   async markTarget(kind: JobKind, targetId: string, state: TargetState, error?: string): Promise<void> {
-    if (kind === 'generate-document') {
-      const conversion = this.conversions.get(targetId)
-      if (conversion && (state === 'failed' || state === 'cancelled')) {
-        conversion.state = 'failed'
-        conversion.error = state === 'cancelled' ? 'The final PDF was not generated: the task was cancelled.' : (error ?? 'The final PDF could not be generated.')
+    if (kind === 'generate-document' || kind === 'transform-document') {
+      if (kind === 'transform-document' && (state === 'failed' || state === 'cancelled')) {
+        // A page left "processing" by an interrupted transformation goes back to waiting; finished pages are kept.
+        await this.ctx.db
+          .update(documentPages)
+          .set({ status: 'imported' })
+          .where(and(eq(documentPages.documentId, targetId), inArray(documentPages.status, ['queued', 'processing'])))
       }
       this.notes.changed(targetId)
       return
@@ -208,11 +169,6 @@ export class NotesPipeline implements JobRunner {
     const status: PageStatus = state === 'cancelled' ? (row.content !== null ? 'processed' : 'imported') : state
     await this.ctx.db.update(documentPages).set({ status, error: state === 'failed' ? (error ?? null) : null }).where(eq(documentPages.id, targetId))
     this.notes.changed(row.documentId)
-    if (state === 'failed' || state === 'cancelled') await this.settleConversion(row.documentId)
-  }
-
-  async onCompleted(job: ProcessingJob): Promise<void> {
-    if (job.kind === 'extract-page') await this.settleConversion(job.parentId)
   }
 
   async run(job: ProcessingJob, ai: ActiveAI, context: JobContext): Promise<void> {
@@ -231,6 +187,9 @@ export class NotesPipeline implements JobRunner {
         return
       case 'generate-document':
         await this.runFinalDocument(job.targetId, context)
+        return
+      case 'transform-document':
+        await this.runTransform(job.targetId, ai, context)
         return
       default:
         throw new AppError('UNKNOWN', undefined, `Unsupported job kind ${job.kind}`)
@@ -358,10 +317,8 @@ export class NotesPipeline implements JobRunner {
   private async runExtraction(pageId: string, ai: ActiveAI, context: JobContext): Promise<void> {
     let page = await this.notes.pageRow(pageId)
 
-    // Context first: analyse this page if its analysis is missing or stale (cached otherwise). A one-shot conversion
-    // keeps the import order and skips this step, so each page costs a single request.
-    const converting = this.conversions.get(page.documentId)?.state === 'transcribing'
-    if (!converting && !hasFreshAnalysis(page)) {
+    // Context first: analyse this page if its analysis is missing or stale (cached otherwise).
+    if (!hasFreshAnalysis(page)) {
       await this.runPageAnalysis(page, ai, context)
       page = await this.notes.pageRow(pageId)
     }
@@ -381,15 +338,141 @@ export class NotesPipeline implements JobRunner {
     this.notes.changed(page.documentId)
   }
 
-  /** Last step of a conversion: renders every page, in order, as one PDF version. No AI request. */
+  /** Renders every page, in order, as one PDF version (tasks created by earlier versions of the app). No AI request. */
   private async runFinalDocument(documentId: string, context: JobContext): Promise<void> {
     await context.stage('rendering')
-    const version = await this.notes.generateDocument(documentId, 'pdf')
-    const conversion = this.conversions.get(documentId)
-    if (conversion) {
-      conversion.state = 'done'
-      conversion.versionId = version.id
-      conversion.error = null
+    await this.notes.generateDocument(documentId, 'pdf')
+    this.notes.changed(documentId)
+  }
+
+  // ---------- Whole-document transformation ----------
+
+  /**
+   * One job, one document. Stages and their share of the progress bar (TRANSFORM_STAGES): preparation, reading and
+   * reconstruction of the pages in order, verification of the exercises, structuring, PDF generation and validation.
+   * Each stage reports progress from completed work only. Pages already reconstructed are reused, so a retry or a
+   * resume never sends them to the AI again.
+   */
+  private async runTransform(documentId: string, ai: ActiveAI, context: JobContext): Promise<void> {
+    const at = (stage: keyof typeof TRANSFORM_STAGES, done: number) => TRANSFORM_STAGES[stage].from + (TRANSFORM_STAGES[stage].to - TRANSFORM_STAGES[stage].from) * Math.min(1, done)
+
+    // 1. Preparation and validation of the source pages.
+    await context.progress(at('preparing', 0), 'preparing')
+    const document = await this.notes.get(documentId)
+    let rows = await this.notes.pageRows(documentId)
+    if (rows.length === 0) throw new AppError('VALIDATION', 'This document has no pages to transform.')
+    for (const row of rows) {
+      const data = await this.ctx.store.read(row.storedPath).catch(() => null)
+      if (!data?.length) throw new AppError('CORRUPTED_FILE', `Page ${row.position + 1} of the source is missing or empty. Replace it in the document's Pages step, then resume.`)
+    }
+    await context.progress(at('preparing', 1), 'reading')
+
+    // 2. Reading and reconstruction, page by page in reading order, each with the context of the pages before it.
+    for (let index = 0; index < rows.length; index++) {
+      if (rows[index].status !== 'processed' || rows[index].content === null) {
+        await this.transformPage(rows, index, document, ai, context)
+        rows = await this.notes.pageRows(documentId)
+      }
+      await context.progress(at('reading', (index + 1) / rows.length), 'reading')
+    }
+
+    // 3. Independent verification of every exercise not verified yet (text only, in batches).
+    await context.progress(at('verifying', 0), 'verifying')
+    const pending = findExercises(rows.map((row) => row.content ?? '')).filter((group) => !group.verified)
+    const batches: ExerciseGroup[][] = []
+    for (let start = 0; start < pending.length; start += VERIFICATION_BATCH) batches.push(pending.slice(start, start + VERIFICATION_BATCH))
+    for (let index = 0; index < batches.length; index++) {
+      await this.verifyExercises(documentId, document, batches[index], ai, context)
+      await context.progress(at('verifying', (index + 1) / batches.length), 'verifying')
+    }
+
+    // 4. Structuring: one document with a cover and a table of contents when it has chapters.
+    await context.progress(at('structuring', 0), 'structuring')
+    rows = await this.notes.pageRows(documentId)
+    const assembled = assembleDocument(rows.map((row) => row.content ?? ''))
+    const sections = assembled.split('\n').filter((line) => /^#{1,3}\s/.test(line)).length
+    const current = await this.notes.get(documentId)
+    await this.notes.update({
+      id: documentId,
+      pdfSettings: { ...current.pdfSettings, title: current.pdfSettings.title.trim() || current.title, coverPage: true, tableOfContents: sections >= 3 }
+    })
+    await context.progress(at('structuring', 1), 'rendering')
+
+    // 5. One PDF of the whole document, validated and stored; only then does the job complete (100%).
+    await this.notes.generateDocument(documentId, 'pdf', () => context.progress(at('rendering', 0.6), 'validating'))
+    await context.progress(at('rendering', 1), 'validating')
+    this.notes.changed(documentId)
+  }
+
+  /** Reads and reconstructs one page with the shared document context, and stores its content. */
+  private async transformPage(rows: PageRow[], index: number, document: NotesDocument, ai: ActiveAI, context: JobContext): Promise<void> {
+    const row = rows[index]
+    const previous = rows.slice(0, index).map((item) => item.content ?? '').filter((content) => content.trim())
+    const prompt = buildNotesPrompt({
+      documentTitle: document.title,
+      language: document.language,
+      pageNumber: index + 1,
+      totalPages: rows.length,
+      options: document.options,
+      context: { document: documentContextFrom(previous) }
+    })
+    await this.ctx.db.update(documentPages).set({ status: 'processing', error: null }).where(eq(documentPages.id, row.id))
+    this.notes.changed(row.documentId)
+    let content: string | null = null
+    try {
+      const image = await prepareForAI(await this.ctx.store.read(row.storedPath), row.rotation)
+      for (let attempt = 0; content === null; attempt++) {
+        try {
+          const result = await this.ctx.providers
+            .get(ai.provider)
+            .processImage({ system: prompt.system, prompt: prompt.full, images: [{ mime: 'image/jpeg', data: image }], signal: context.signal, onWait: context.waiting }, ai.config)
+          content = normalizeNotesOutput(result.text)
+        } catch (error) {
+          const code = toAppError(error).code
+          // An unreadable or refused page does not stop the document: it is kept as a visible "to review" section.
+          if (code === 'INVALID_AI_OUTPUT' && attempt === 0) continue
+          if (code === 'INVALID_AI_OUTPUT' || code === 'CONTENT_BLOCKED') {
+            content = `[[review: Scantra AI could not read page ${index + 1} of the source. Check the original page.]]`
+          } else throw error
+        }
+      }
+    } catch (error) {
+      const appError = toAppError(error)
+      await this.ctx.db
+        .update(documentPages)
+        .set({ status: appError.code === 'CANCELLED' ? 'imported' : 'failed', error: appError.code === 'CANCELLED' ? null : appError.message })
+        .where(eq(documentPages.id, row.id))
+      this.notes.changed(row.documentId)
+      throw error
+    }
+    await this.ctx.db
+      .update(documentPages)
+      .set({ content, extractedContent: content, status: 'processed', error: null, updatedAt: now() })
+      .where(eq(documentPages.id, row.id))
+    await this.notes.touch(row.documentId)
+    this.notes.changed(row.documentId)
+  }
+
+  /** Verifies one batch of exercises independently and writes the verified corrections into their pages. */
+  private async verifyExercises(documentId: string, document: NotesDocument, batch: ExerciseGroup[], ai: ActiveAI, context: JobContext): Promise<void> {
+    const language = LANGUAGES.find((item) => item.code === document.language && item.code !== 'auto')?.label ?? null
+    const prompt = buildVerificationPrompt({
+      documentTitle: document.title,
+      language,
+      exercises: batch.map((group) => ({ id: group.id, question: group.question, original: group.original, proposed: group.proposed }))
+    })
+    const result = await this.ctx.providers
+      .get(ai.provider)
+      .generateStructuredOutput({ system: prompt.system, prompt: prompt.full, images: [], signal: context.signal, onWait: context.waiting }, ai.config)
+    const results = parseVerificationOutput(result.json, batch.map((group) => group.id))
+    if (results.size === 0) return
+    // Re-read the pages: group ids are positional and stay stable, line positions are taken from the current text.
+    const rows = await this.notes.pageRows(documentId)
+    const pages = rows.map((row) => row.content ?? '')
+    const updated = applyVerification(pages, findExercises(pages), results)
+    for (let index = 0; index < rows.length; index++) {
+      if (updated[index] === pages[index]) continue
+      await this.ctx.db.update(documentPages).set({ content: updated[index], updatedAt: now() }).where(eq(documentPages.id, rows[index].id))
     }
     this.notes.changed(documentId)
   }
@@ -525,7 +608,37 @@ export class NotesPipeline implements JobRunner {
       analysisStale: analysis?.stale ?? false,
       openGaps: gaps.length,
       activeJobs: active.map((job) => ({ id: job.id, kind: job.kind, targetId: job.targetId, stage: job.stage, progress: job.progress, label: job.label })),
-      conversion: this.conversions.has(documentId) ? { ...(this.conversions.get(documentId) as ConversionStatus) } : null
+      conversion: await this.conversionStatus(documentId)
+    }
+  }
+
+  /**
+   * State of the latest whole-document transformation, read from its job: the backend's record is the source of truth,
+   * so the screen finds the same state after navigating away, reconnecting or restarting the app.
+   */
+  private async conversionStatus(documentId: string): Promise<ConversionStatus | null> {
+    const job = await this.queue.latestJob(documentId, 'transform-document')
+    if (!job) return null
+    const startedAt = job.startedAt ?? job.createdAt
+    let versionId: string | null = null
+    if (job.status === 'completed') {
+      const [version] = await this.ctx.db
+        .select({ id: documentVersions.id, createdAt: documentVersions.createdAt })
+        .from(documentVersions)
+        .where(and(eq(documentVersions.documentId, documentId), eq(documentVersions.format, 'pdf')))
+        .orderBy(desc(documentVersions.createdAt))
+        .limit(1)
+      versionId = version && version.createdAt >= startedAt ? version.id : null
+    }
+    const interrupted = job.status === 'failed' && job.errorCode === 'CANCELLED' && /interrupted/i.test(job.errorMessage ?? '')
+    return {
+      jobId: job.id,
+      state: job.status === 'queued' || job.status === 'processing' ? 'running' : job.status === 'completed' ? 'done' : interrupted ? 'interrupted' : 'failed',
+      stage: job.stage,
+      progress: job.status === 'completed' ? 1 : job.progress,
+      startedAt,
+      versionId,
+      error: job.status === 'cancelled' ? 'The transformation was stopped.' : job.errorMessage
     }
   }
 

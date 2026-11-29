@@ -620,21 +620,23 @@ describe('provider rate limits', () => {
     expect(await queue.retryFailed(other.id)).toBe(0)
   })
 })
-
 describe('prompt previews', () => {
   it('previews exactly the prompt that is sent, with the system instructions removed', async () => {
     const { notes, pipeline, queue } = app.services
     await app.configureAI()
     const document = await notes.create({ title: 'Preview', description: '', language: 'en' })
     const page = (await notes.importPage(document.id, await file('v1.jpg'))).page!
-    const preview = await pipeline.previewPrompt(document.id, 'extraction', page.id)
     // A draft option is previewed without being saved.
+    const before = await pipeline.previewPrompt(document.id, 'extraction', page.id)
     const draft = await pipeline.previewPrompt(document.id, 'extraction', page.id, { ...document.options, redrawDiagrams: false })
-    expect(draft.system).not.toBe(preview.system)
+    expect(draft.system).not.toBe(before.system)
     expect((await notes.get(document.id)).options.redrawDiagrams).toBe(true)
 
-    await pipeline.convert(document.id)
+    app.provider.jsonResponder = () => ({ topic: 'Intro', firstWords: 'a', lastWords: 'b', summary: 'c' })
+    await pipeline.process(document.id)
     await queue.whenIdle()
+    // Built with the same code and the same context (the page analysis) as the request that was sent.
+    const preview = await pipeline.previewPrompt(document.id, 'extraction', page.id)
     const sent = app.provider.requests.find((request) => request.prompt.includes('Operations:'))!
     expect(sent.prompt).toBe(preview.full)
     expect(sent.system).toBe(preview.system)
@@ -642,74 +644,140 @@ describe('prompt previews', () => {
   })
 })
 
-describe('one-shot conversion of a scanned document', () => {
-  it('transcribes every page in import order, then renders a single PDF with the margin notes of each page', async () => {
+describe('whole-document transformation', () => {
+  const academic = { mode: 'academic' as const, documentKind: 'math_science' as const, customInstructions: '', marginNotes: false, redrawDiagrams: false }
+  const pageOf = (prompt: string) => Number(/page (\d+) of \d+/.exec(prompt)?.[1])
+
+  /** Progress values the job reported, in order. */
+  const progressOf = (jobId: string) => app.events.flatMap((event) => (event.type === 'job' && event.job.id === jobId ? [event.job.progress] : []))
+
+  it('transforms a multi-page course as ONE job with shared context, verified exercises and one validated PDF', async () => {
     const { notes, pipeline, queue } = app.services
     await app.configureAI()
-    const document = await notes.create({ title: 'Scanned course', description: '', language: 'fr' })
-    for (const name of ['s1', 's2', 's3']) await notes.importPage(document.id, { ...(await file(`${name}.jpg`)), sourcePageNumber: Number(name[1]) })
-    app.provider.textResponder = (request) => {
-      const page = request.prompt.match(/page (\d+) of \d+/)?.[1]
-      return `## Section ${page}\n\nCorps de la page ${page}.\n\n:::margin Notes en marge\n- Marge gauche — rappel ${page}\n:::`
+    const document = await notes.create({ title: 'Calculus I', description: '', language: 'en' })
+    await notes.update({ id: document.id, options: academic })
+    for (const name of ['c1', 'c2', 'c3']) await notes.importPage(document.id, await file(`${name}.jpg`))
+    const pages: Record<number, string> = {
+      1: '## Chapter 1 — Limits\n\n:::definition Limit\nThe value a function approaches.\n:::\n\nWe now show that the limit of the function',
+      2: 'is equal to $2$ when $x$ tends to $1$.\n\n:::exercise Exercise 1\nSolve $x + 1 = 3$.\n:::\n\n:::solution As written\n$x = 4$\n:::\n\n:::correction\n$x = 2$\n:::',
+      3: '## Chapter 2 — Derivatives\n\n### Rules\n\nThe derivative of $x^2$ is $2x$.'
     }
+    app.provider.textResponder = (request) => pages[pageOf(request.prompt)]
+    app.provider.jsonResponder = () => ({ items: [{ id: 'E1', verdict: 'corrected', solution: '$x = 3 - 1 = 2$', explanation: 'The handwritten solution added 1 instead of subtracting it.' }] })
 
-    expect(await pipeline.convert(document.id)).toEqual({ queued: 3 })
+    expect(await pipeline.convert(document.id)).toEqual({ queued: 1 })
+    // A second request while it runs does not start a duplicate job.
+    expect(await pipeline.convert(document.id)).toEqual({ queued: 0 })
     await queue.whenIdle()
+
+    const jobs = await queue.list()
+    expect(jobs.map((job) => [job.kind, job.status])).toEqual([['transform-document', 'completed']])
+
+    // One request per page, in reading order, each carrying the document context; then one verification request.
+    const reads = app.provider.requests.filter((request) => request.images.length === 1)
+    expect(reads.map((request) => pageOf(request.prompt))).toEqual([1, 2, 3])
+    expect(reads[0].system).toContain('You are Scantra AI, an advanced multimodal academic document reconstruction and transformation engine.')
+    expect(reads[1].prompt).toContain('We now show that the limit of the function')
+    expect(reads[1].prompt).toContain('stopped mid-sentence')
+    expect(reads[1].prompt).toContain('Already defined (do not redefine, refer to them): Limit')
+    expect(reads[2].prompt).toContain('Sections so far: Chapter 1 — Limits')
+    const verification = app.provider.requests.filter((request) => request.images.length === 0)
+    expect(verification).toHaveLength(1)
+    expect(verification[0].prompt).toContain('Solution as written:\n$x = 4$')
+
+    // Progress: monotonic, from the backend, and 100% only at completion.
+    const progress = progressOf(jobs[0].id)
+    expect(progress.every((value, index) => index === 0 || value >= progress[index - 1])).toBe(true)
+    expect(progress.filter((value) => value === 1)).toHaveLength(1)
+    expect(progress[progress.length - 1]).toBe(1)
 
     const status = await pipeline.pipelineStatus(document.id)
-    expect(status.conversion).toMatchObject({ state: 'done', error: null })
-    expect(status.extractedPages).toBe(3)
-    // One request per page: a conversion keeps the import order and skips the page analysis stage.
-    expect(app.provider.requests).toHaveLength(3)
-    expect(app.provider.requests.every((request) => request.prompt.includes('Margin notes') && request.prompt.includes(':::margin'))).toBe(true)
-
     const versions = await notes.versions(document.id)
     expect(versions).toHaveLength(1)
-    expect(status.conversion?.versionId).toBe(versions[0].id)
-    expect(versions[0]).toMatchObject({ format: 'pdf', pageCount: 3 })
-    const rendered = Buffer.from(await notes.readVersionFile(versions[0].id)).toString()
-    const order = ['Section 1', 'Section 2', 'Section 3'].map((heading) => rendered.indexOf(heading))
-    expect(order.every((position, index) => position > (order[index - 1] ?? -1))).toBe(true)
-    expect(rendered.match(/class="callout callout-margin"/g)).toHaveLength(3)
-    expect(rendered).toContain('<div class="callout-title">Notes en marge</div>')
-    const jobs = await queue.list()
-    expect(jobs.filter((job) => job.kind === 'generate-document')).toHaveLength(1)
-    expect(jobs.every((job) => job.status === 'completed')).toBe(true)
+    expect(status.conversion).toMatchObject({ state: 'done', progress: 1, versionId: versions[0].id, error: null })
+    expect(versions[0].settings).toMatchObject({ coverPage: true, tableOfContents: true })
+
+    const pdf = Buffer.from(await notes.readVersionFile(versions[0].id)).toString()
+    expect(pdf).toContain('We now show that the limit of the function is equal to') // joined across the page break
+    expect(pdf).toContain('class="toc"')
+    expect(pdf).toContain('class="callout callout-solution"')
+    expect(pdf).toContain('Corrected solution — Verified')
+    expect(pdf).toContain('What was wrong:')
+    expect(pdf.indexOf('Chapter 1')).toBeLessThan(pdf.indexOf('Chapter 2'))
+    // The original handwritten solution is kept, distinct from the verified one.
+    const page2 = (await notes.pages(document.id))[1].content ?? ''
+    expect(page2).toContain(':::solution As written\n$x = 4$\n:::')
   })
 
-  it('stops before the PDF when a page fails, and resumes only the missing pages', async () => {
+  it('never reports a failed transformation as complete, and resumes without repeating finished pages', async () => {
     const { notes, pipeline, queue } = app.services
     await app.configureAI()
-    const document = await notes.create({ title: 'Partly unreadable', description: '', language: 'auto' })
-    for (const name of ['u1', 'u2']) await notes.importPage(document.id, await file(`${name}.jpg`))
+    const document = await notes.create({ title: 'Interrupted', description: '', language: 'auto' })
+    await notes.update({ id: document.id, options: academic })
+    for (const name of ['i1', 'i2', 'i3']) await notes.importPage(document.id, await file(`${name}.jpg`))
     app.provider.textResponder = (request) => {
-      if (request.prompt.includes('page 2 of 2')) throw new AppError('QUOTA')
-      return 'Page text'
+      if (pageOf(request.prompt) === 2) throw new AppError('QUOTA')
+      return `Content of page ${pageOf(request.prompt)}.`
     }
-
     await pipeline.convert(document.id)
     await queue.whenIdle()
-    const failed = await pipeline.pipelineStatus(document.id)
-    expect(failed.conversion).toMatchObject({ state: 'failed', versionId: null })
-    expect(failed.conversion?.error).toContain('1 of 2 pages')
-    expect(await notes.versions(document.id)).toEqual([])
 
-    app.provider.textResponder = () => 'Recovered'
-    expect(await pipeline.convert(document.id)).toEqual({ queued: 1 })
+    const failed = await pipeline.pipelineStatus(document.id)
+    expect(failed.conversion?.state).toBe('failed')
+    expect(failed.conversion?.progress).toBeLessThan(1)
+    expect(failed.conversion?.error).toContain('quota')
+    expect(await notes.versions(document.id)).toEqual([])
+    expect((await notes.pages(document.id)).map((page) => page.status)).toEqual(['processed', 'failed', 'imported'])
+
+    app.provider.textResponder = (request) => `Content of page ${pageOf(request.prompt)}.`
+    await pipeline.convert(document.id)
     await queue.whenIdle()
-    expect((await pipeline.pipelineStatus(document.id)).conversion).toMatchObject({ state: 'done' })
+    expect((await pipeline.pipelineStatus(document.id)).conversion?.state).toBe('done')
+    // Page 1 was read once in total: the resume reused it.
+    expect(app.provider.requests.filter((request) => pageOf(request.prompt) === 1)).toHaveLength(1)
     expect(await notes.versions(document.id)).toHaveLength(1)
   })
 
-  it('goes straight to the PDF when every page is already transcribed', async () => {
+  it('keeps an unreadable page as a visible "to review" section instead of failing the document', async () => {
+    const { notes, pipeline, queue } = app.services
+    await app.configureAI()
+    const document = await notes.create({ title: 'Partly unreadable', description: '', language: 'auto' })
+    await notes.update({ id: document.id, options: academic })
+    for (const name of ['u1', 'u2']) await notes.importPage(document.id, await file(`${name}.jpg`))
+    app.provider.textResponder = (request) => (pageOf(request.prompt) === 2 ? '   ' : 'Readable page content.')
+    await pipeline.convert(document.id)
+    await queue.whenIdle()
+    expect((await pipeline.pipelineStatus(document.id)).conversion?.state).toBe('done')
+    // The unreadable page was asked twice (one retry), then flagged.
+    expect(app.provider.requests.filter((request) => pageOf(request.prompt) === 2)).toHaveLength(2)
+    const pdf = Buffer.from(await notes.readVersionFile((await notes.versions(document.id))[0].id)).toString()
+    expect(pdf).toContain('Readable page content.')
+    expect(pdf).toContain('Scantra AI could not read page 2 of the source')
+    expect(await notes.contentChecks(document.id)).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'review_marker' })]))
+  })
+
+  it('goes straight to the PDF when every page is already reconstructed', async () => {
     const { notes, pipeline, queue } = app.services
     await app.configureAI()
     const document = await notes.create({ title: 'Ready', description: '', language: 'auto' })
     const page = (await notes.importPage(document.id, await file('r1.jpg'))).page!
     await notes.updatePageContent(page.id, 'Typed by hand')
-    expect(await pipeline.convert(document.id)).toEqual({ queued: 0 })
+    expect(await pipeline.convert(document.id)).toEqual({ queued: 1 })
     await queue.whenIdle()
     expect(app.provider.requests).toHaveLength(0)
-    expect((await pipeline.pipelineStatus(document.id)).conversion).toMatchObject({ state: 'done' })
+    expect((await pipeline.pipelineStatus(document.id)).conversion).toMatchObject({ state: 'done', progress: 1 })
+  })
+
+  it('reports a transformation interrupted by a shutdown as resumable', async () => {
+    const { notes, pipeline, queue } = app.services
+    await app.configureAI()
+    const document = await notes.create({ title: 'Shutdown', description: '', language: 'auto' })
+    await notes.importPage(document.id, await file('s1.jpg'))
+    await app.database.client.execute({
+      sql: "INSERT INTO processing_jobs (id, module, kind, target_id, parent_id, label, status, stage, progress, created_at, started_at) VALUES ('t1', 'notes', 'transform-document', ?, ?, 'x', 'processing', 'reading', 0.4, 1, 1)",
+      args: [document.id, document.id]
+    })
+    await queue.recoverInterrupted()
+    expect((await pipeline.pipelineStatus(document.id)).conversion).toMatchObject({ state: 'interrupted', progress: 0.4 })
   })
 })

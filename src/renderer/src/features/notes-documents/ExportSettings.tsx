@@ -98,6 +98,7 @@ export function ExportSettings({ settings, documentTitle, onChange }: { settings
       <div className="space-y-2.5 rounded-lg border border-border bg-card px-3 py-2.5">
         <SwitchRow label="Page numbers" checked={settings.pageNumbers} onChange={(pageNumbers) => onChange({ pageNumbers })} />
         <SwitchRow label="Cover page" checked={settings.coverPage} onChange={(coverPage) => onChange({ coverPage })} />
+        <SwitchRow label="Table of contents" checked={settings.tableOfContents} onChange={(tableOfContents) => onChange({ tableOfContents })} />
         <SwitchRow label="Number equations" checked={settings.numberEquations} onChange={(numberEquations) => onChange({ numberEquations })} />
         <SwitchRow label="Running header" checked={settings.showHeader} onChange={(showHeader) => onChange({ showHeader })} />
         {settings.showHeader && (

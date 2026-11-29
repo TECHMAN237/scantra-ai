@@ -59,6 +59,15 @@ function base(metrics: ThemeMetrics, palette: { accent: string; muted: string; r
     .diagram { margin: 0.8em 0 0.3em; text-align: center; break-inside: avoid; page-break-inside: avoid; }
     .diagram img { max-width: 100%; height: auto; }
     .diagram + p > em:only-child { display: block; text-align: center; color: ${palette.muted}; font-size: 0.92em; }
+    .callout-exercise { border-left-color: #1d5fa8; background: #eef4fc; } .callout-exercise .callout-title { color: #1d5fa8; }
+    .callout-solution { background: transparent; border-style: dashed; border-left: 4px solid #8a8fa3; } .callout-solution .callout-title { color: #6b6f80; font-weight: 600; }
+    .callout-correction { border-left-color: #2f7a4f; background: #eef8f1; } .callout-correction .callout-title { color: #2f7a4f; }
+    .toc { break-after: page; page-break-after: always; }
+    .toc h2 { border: 0; margin-top: 0; }
+    .toc ol { list-style: none; padding-left: 0; margin: 0; }
+    .toc li { margin: 0.3em 0; }
+    .toc li.toc-2 { padding-left: 1.4em; font-size: 0.95em; }
+    .toc a { color: inherit; text-decoration: none; }
     .callout-margin { border-left-color: #b7791f; background: #fffaeb; font-size: 0.93em; } .callout-margin .callout-title { color: #8a5a00; }
     .callout-ai-suggestion { border: 2px dashed #c81e2f; border-left-width: 2px; background: #fff5f5; }
     .callout-ai-suggestion .callout-title { color: #c81e2f; text-transform: uppercase; font-size: 0.82em; letter-spacing: 0.06em; }

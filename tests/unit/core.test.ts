@@ -9,8 +9,10 @@ import {
   normalizeNotesOutput
 } from '@core/notes/content'
 import { buildNotesPrompt } from '@core/processing/notes-prompt'
-import { conversionProgress, IMPORT_SHARE, RENDER_SHARE } from '@core/notes/conversion-progress'
-import type { PipelineStatus } from '@shared/types'
+import { importProgress, transformDisplay } from '@core/notes/conversion-progress'
+import { applyVerification, assembleDocument, documentContextFrom, findExercises, parseVerificationOutput, VERIFIED_TITLE } from '@core/notes/assemble'
+import { TRANSFORM_STAGES } from '@shared/constants'
+import type { ConversionStatus } from '@shared/types'
 import { buildExtractionPrompt } from '@core/processing/extraction-prompt'
 import {
   coerceValue,
@@ -83,32 +85,61 @@ describe('notes content', () => {
   })
 })
 
-describe('conversion progress', () => {
-  type Job = PipelineStatus['activeJobs'][number]
-  const job = (patch: Partial<Job>): Job => ({ id: 'j', kind: 'extract-page', targetId: 'p1', stage: 'extracting', progress: 0.5, label: '', ...patch })
-  const conversion = (state: NonNullable<PipelineStatus['conversion']>['state']) => ({ state, startedAt: 1, versionId: null, error: null })
+describe('transformation display', () => {
+  const conversion = (patch: Partial<ConversionStatus>): ConversionStatus => ({ jobId: 'j', state: 'running', stage: 'reading', progress: 0.3, startedAt: 1, versionId: null, error: null, ...patch })
 
-  it('starts after the import share and counts running pages by their stage', () => {
-    const pages = [{ id: 'p1', status: 'processing' as const }, { id: 'p2', status: 'processed' as const }, { id: 'p3', status: 'queued' as const }, { id: 'p4', status: 'queued' as const }]
-    const progress = conversionProgress(pages, { activeJobs: [job({ targetId: 'p1', progress: 0.5 })], conversion: conversion('transcribing') }, false)
-    expect(progress).toMatchObject({ phase: 'transcribing', transcribed: 1, total: 4, failed: 0 })
-    expect(progress.value).toBeCloseTo(IMPORT_SHARE + (1 - IMPORT_SHARE - RENDER_SHARE) * (1.5 / 4))
-    expect(conversionProgress(pages.map((page) => ({ ...page, status: 'queued' as const })), { activeJobs: [], conversion: conversion('transcribing') }, false).value).toBeCloseTo(IMPORT_SHARE)
+  it('shows the backend progress and a message of the current stage, never 100% before completion', () => {
+    expect(transformDisplay(conversion({}))).toMatchObject({ phase: 'running', value: 0.3, message: 'Analyzing handwritten content…' })
+    expect(transformDisplay(conversion({}), 2).message).toBe('Reconstructing lecture notes…')
+    expect(transformDisplay(conversion({ stage: 'verifying', progress: 0.6 })).message).toBe('Reviewing examples and exercises…')
+    expect(transformDisplay(conversion({ stage: 'rendering', progress: 1 })).value).toBe(0.99)
+    expect(transformDisplay(conversion({ state: 'done', progress: 1 }))).toMatchObject({ phase: 'done', value: 1, message: 'Your document is ready!' })
+    expect(transformDisplay(conversion({ state: 'failed', error: 'Quota' }))).toMatchObject({ phase: 'failed', value: 0.3, message: 'Quota' })
+    expect(transformDisplay(null).phase).toBe('none')
+    expect(importProgress(1)).toBeLessThan(TRANSFORM_STAGES.preparing.to)
+  })
+})
+
+describe('document assembly across pages', () => {
+  it('gives each page the context of the pages before it', () => {
+    const context = documentContextFrom(['## Limits\n\n:::definition Limit\nA limit is…\n:::\n\nWe now consider the case where the function', '### Continuity'])
+    expect(context.outline).toEqual(['Limits', 'Continuity'])
+    expect(context.established).toEqual(['Limit'])
+    expect(context.previousTail).toBe('### Continuity')
+    const cut = documentContextFrom(['We now consider the case where the function'])
+    expect(cut).toMatchObject({ previousEndsMidSentence: true, previousOpenBlock: null })
+    expect(documentContextFrom([':::exercise Exercise 3\nCompute the derivative of']).previousOpenBlock).toBe('exercise')
   })
 
-  it('reaches the render share while building the PDF, and 100% only when done', () => {
-    const pages = [{ id: 'p1', status: 'processed' as const }]
-    const building = conversionProgress(pages, { activeJobs: [job({ kind: 'generate-document', targetId: 'd', progress: 0.6 })], conversion: conversion('generating') }, false)
-    expect(building.value).toBeGreaterThan(1 - RENDER_SHARE)
-    expect(building.value).toBeLessThan(1)
-    expect(conversionProgress(pages, { activeJobs: [], conversion: conversion('done') }, true).value).toBe(1)
+  it('joins a sentence or a block cut by a page break, and never skips a heading level', () => {
+    expect(assembleDocument(['The derivative of $x^2$ is', 'equal to $2x$.'])).toBe('The derivative of $x^2$ is equal to $2x$.')
+    expect(assembleDocument(['End of a section.', 'Another one.'])).toBe('End of a section.\n\nAnother one.')
+    expect(assembleDocument([':::exercise Exercise 1\nFirst part.\n:::', ':::exercise Exercise 1 (continued)\nSecond part.\n:::'])).toBe(':::exercise Exercise 1\nFirst part.\nSecond part.\n:::')
+    expect(assembleDocument(['## Chapter', '#### Deep'])).toBe('## Chapter\n\n### Deep')
   })
 
-  it('falls back to page and version state after a restart', () => {
-    const done = [{ id: 'p1', status: 'processed' as const }]
-    expect(conversionProgress(done, { activeJobs: [], conversion: null }, true).phase).toBe('done')
-    expect(conversionProgress(done, { activeJobs: [], conversion: null }, false).phase).toBe('interrupted')
-    expect(conversionProgress([{ id: 'p1', status: 'failed' as const }], { activeJobs: [], conversion: null }, true)).toMatchObject({ phase: 'interrupted', failed: 1 })
+  it('groups exercises across pages and writes the verified correction without touching the original solution', () => {
+    const pages = [
+      'Intro.\n\n:::exercise Exercise 1\nSolve $x+1=3$.\n:::',
+      ':::solution As written\n$x = 4$\n:::\n\n:::correction\n$x = 2$\n:::\n\nText.\n\n:::exercise Exercise 2\nCompute $2 \\times 3$.\n:::'
+    ]
+    const groups = findExercises(pages)
+    expect(groups.map((group) => [group.id, group.question, group.original, group.proposed])).toEqual([
+      ['E1', 'Solve $x+1=3$.', '$x = 4$', '$x = 2$'],
+      ['E2', 'Compute $2 \\times 3$.', '', '']
+    ])
+    const results = parseVerificationOutput(
+      { items: [{ id: 'E1', verdict: 'corrected', solution: '$x = 3 - 1 = 2$', explanation: 'The original subtracted in the wrong direction.' }, { id: 'E2', verdict: 'confirmed', solution: '$6$', explanation: '' }, { id: 'X9', verdict: 'confirmed', solution: 'ignored' }] },
+      ['E1', 'E2']
+    )
+    expect(results.size).toBe(2)
+    const updated = applyVerification(pages, groups, results)
+    expect(updated[0]).toBe(pages[0])
+    expect(updated[1]).toContain(':::solution As written\n$x = 4$\n:::')
+    expect(updated[1]).toContain(`:::correction ${VERIFIED_TITLE}\n$x = 3 - 1 = 2$\n\n**What was wrong:** The original subtracted in the wrong direction.\n:::`)
+    expect(updated[1]).toMatch(/Compute \$2 \\times 3\$\.\n:::\n\n:::correction Verified\n\$6\$\n:::$/)
+    // Verified exercises are not verified again on a resume.
+    expect(findExercises(updated).every((group) => group.verified)).toBe(true)
   })
 })
 

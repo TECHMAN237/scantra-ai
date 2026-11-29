@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { AlertTriangle, FileText, Image as ImageIcon, Plus, Shapes, StickyNote, WandSparkles, X } from 'lucide-react'
 import { toast } from 'sonner'
 import type { DocumentKind, ProcessingMode } from '@shared/types'
-import { DEFAULT_NOTES_OPTIONS, DOCUMENT_KINDS, LANGUAGES, PROCESSING_MODES } from '@shared/constants'
+import { DOCUMENT_KINDS, LANGUAGES, PROCESSING_MODES } from '@shared/constants'
 import { importProgress } from '@core/notes/conversion-progress'
 import { api, errorMessage } from '@/lib/api'
 import { prepareFile } from '@/lib/files'
@@ -12,7 +12,7 @@ import { formatBytes, plural } from '@/lib/utils'
 import { Button, Card, Field, Input, Page } from '@/components/ui/primitives'
 import { Select, Switch } from '@/components/ui/overlays'
 import { Dropzone, useFilePicker } from '@/components/Dropzone'
-import { ProgressPanel } from './ProgressPanel'
+import { TransformPanel } from './TransformPanel'
 
 const titleFrom = (name: string) => name.replace(/\.[a-z0-9]+$/i, '').replace(/[_-]+/g, ' ').trim().slice(0, 200)
 
@@ -32,8 +32,9 @@ export function ConvertPage() {
   const [files, setFiles] = useState<File[]>([])
   const [title, setTitle] = useState('')
   const [language, setLanguage] = useState<string | null>(null)
-  const [mode, setMode] = useState<ProcessingMode>(DEFAULT_NOTES_OPTIONS.mode)
-  const [documentKind, setDocumentKind] = useState<DocumentKind>(DEFAULT_NOTES_OPTIONS.documentKind)
+  // A scanned course is reconstructed as a complete academic document by default.
+  const [mode, setMode] = useState<ProcessingMode>('academic')
+  const [documentKind, setDocumentKind] = useState<DocumentKind>('lecture')
   const [marginNotes, setMarginNotes] = useState(true)
   const [redrawDiagrams, setRedrawDiagrams] = useState(true)
   const [importing, setImporting] = useState<ImportState | null>(null)
@@ -102,11 +103,11 @@ export function ConvertPage() {
   }
 
   if (importing) {
+    // The file is read into page images before the backend job starts: the beginning of "preparation".
     return (
-      <Page title="Convert a scan" description={title}>
-        <div className="mx-auto max-w-2xl py-6">
-          <ProgressPanel value={importing.value} title="Preparing the pages" detail={importing.label} />
-          <p className="mt-3 text-center text-xs text-muted-foreground">Pages are imported in the order they have in the file.</p>
+      <Page title="Convert a scan" description="Pages are imported in the order they have in the file.">
+        <div className="mx-auto max-w-2xl py-4">
+          <TransformPanel documentName={files.map((file) => file.name).join(', ')} value={importing.value} message="Preparing your document…" />
         </div>
       </Page>
     )
@@ -198,10 +199,10 @@ export function ConvertPage() {
             </div>
 
             <div className="flex flex-wrap items-center gap-3 border-t border-border bg-muted/30 px-5 py-3.5">
-              <p className="mr-auto text-xs text-muted-foreground">One AI request per page. The PDF is built once every page is transcribed.</p>
+              <p className="mr-auto text-xs text-muted-foreground">One AI request per page, plus one per 8 exercises to verify them. You get one complete PDF.</p>
               <Button onClick={() => setFiles([])}>Clear</Button>
               <Button variant="primary" disabled={!ai} onClick={() => void start()}>
-                <WandSparkles /> Convert to PDF
+                <WandSparkles /> Transform to PDF
               </Button>
             </div>
           </Card>

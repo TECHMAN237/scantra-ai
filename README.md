@@ -12,7 +12,7 @@ Everything is stored locally. The only network traffic is the direct call to the
 | Area | What works |
 | --- | --- |
 | Notes | Create documents; import JPG/PNG/WEBP/PDF (drag & drop or file picker); thumbnails; drag-to-reorder; rotate; replace; remove; lock a page's position; exact and near-duplicate detection; insert pages at the start, end or after any page |
-| Convert a scan | One-shot conversion of a scanned PDF of handwritten pages: pages keep the order of the file, each is transcribed with one AI request (no reordering step), and a single PDF version is built once every page is done; one overall percentage covers reading the PDF, the transcription of each page (by stage) and the final rendering; failed pages stop the conversion before the PDF and can be resumed; margin annotations are summarised at the end of each page |
+| Convert a scan | Whole-document academic transformation of a scanned course as ONE job: pages read and reconstructed in file order with a shared document context, every exercise verified independently, the document assembled (content cut by page breaks joined again, cover, table of contents) and one validated PDF stored; one global, monotonic percentage from the backend job; resumable without repeating finished pages |
 | Document intelligence | Per-page analysis (topic, headings, start/end, written page number, what the page relies on); document analysis that proposes a reading order with a confidence per page and flags possible gaps; proposed order applied only on request, locked pages kept in place; gap alerts with "suggest reconstruction" whose output is clearly labelled as AI-written and inserted only after confirmation |
 | AI processing | Four processing modes (faithful / clean & format / structure & organise / enhanced learning notes); document kind; live preview of the exact prompts of every stage; custom instructions (saved per document); per-page or whole-document processing; results cached by image hash so unchanged pages are never re-sent |
 | Mathematics | Formulas are extracted as LaTeX (`$…$`, `$$…$$`), rendered with KaTeX in the editor and the PDF, converted to native Word equations in DOCX; unreadable formulas are marked `[[unclear: …]]` instead of guessed; unparseable LaTeX is detected before export |
@@ -67,6 +67,18 @@ Key decisions:
 ### Security
 
 `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, strict CSP in production, navigation and new windows blocked, all permission requests denied, IPC sender verification, schema validation on every call, path-traversal-proof storage, CSV formula-injection neutralised.
+
+### Academic transformation engine (Convert a scan)
+
+- **Instruction.** `src/core/processing/academic-instruction.ts` holds the single, versioned system instruction (`ACADEMIC_INSTRUCTION_VERSION`, recorded with every generated document) and the verification instruction. It is used by the "Academic reconstruction" processing mode, which "Convert a scan" uses by default.
+- **One job.** `notes.convert` queues one `transform-document` job (`NotesPipeline.runTransform`):
+  1. *Preparation* — the source pages are checked (missing or empty pages stop the job with an explanation).
+  2. *Reading and reconstruction* — pages are sent one by one, in order; each prompt carries the document context built from the pages already reconstructed (`core/notes/assemble.ts`: sections so far, definitions already given, the end of the previous page, a sentence or block left open). A page the model cannot read becomes a visible `[[review: …]]` section instead of failing the document.
+  3. *Verification* — every exercise (`:::exercise` / `:::solution` as written / `:::correction`) is checked again in text-only batches; the original solution is never overwritten, the verified solution and the explanation of the error are written next to it.
+  4. *Structuring* — pages are assembled (a sentence or a "(continued)" block cut by a page break is joined, heading levels normalised); cover and table of contents are enabled.
+  5. *PDF* — rendered, validated (every page's content present, every section laid out, a complete PDF with pages), stored and read back. Only then does the job complete.
+- **Progress.** The job row (stage + progress) is the source of truth: `TRANSFORM_STAGES` in `src/shared/constants.ts` gives each stage its share of the bar (5 / 50 / 20 / 15 / 10 %), progress inside a stage comes from completed work, it never decreases, and 100% is set only when the job completes. Job events refresh the screen immediately; polling every second is the fallback, so the screen recovers its state after navigating away or restarting.
+- **Recovery.** Retries and resumes reuse every page already reconstructed and every exercise already verified, so no request is sent twice for finished work. A second request while a transformation runs is ignored.
 
 ### System prompts and developer access
 

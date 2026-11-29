@@ -40,7 +40,7 @@ const incomingFile = z.object({
 })
 
 const notesOptions = z.object({
-  mode: z.enum(['faithful', 'clean', 'structure', 'enhanced']),
+  mode: z.enum(['faithful', 'clean', 'structure', 'enhanced', 'academic']),
   documentKind: z.enum(['general', 'math_science', 'lecture', 'literature']),
   customInstructions: z.string().max(4000),
   marginNotes: z.boolean(),
@@ -60,7 +60,8 @@ const pdfSettings = z.object({
   theme: z.enum(['academic', 'minimal', 'professional', 'study']),
   headerText: z.string().max(120),
   showHeader: z.boolean(),
-  numberEquations: z.boolean()
+  numberEquations: z.boolean(),
+  tableOfContents: z.boolean()
 })
 
 const exportFormat = z.enum(['pdf', 'docx'])

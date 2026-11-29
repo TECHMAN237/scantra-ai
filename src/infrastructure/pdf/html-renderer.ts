@@ -2,8 +2,8 @@ import katex from 'katex'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { PdfSettings } from '@shared/types'
-import { AI_SUGGESTION_LABEL, MARGIN_NOTES_LABEL } from '@shared/constants'
-import type { BlockNode, DocumentIR, InlineNode } from '@core/document/ir'
+import { CALLOUT_LABELS } from '@shared/constants'
+import { inlineText, walkBlocks, type BlockNode, type DocumentIR, type InlineNode } from '@core/document/ir'
 import { svgSize, withIntrinsicSize } from '@core/document/svg'
 import { themeCss, type ThemeMetrics } from './themes'
 
@@ -74,22 +74,14 @@ function inline(nodes: InlineNode[]): string {
     .join('')
 }
 
-const CALLOUT_TITLES: Record<string, string> = {
-  definition: 'Definition',
-  theorem: 'Theorem',
-  example: 'Example',
-  proof: 'Proof',
-  note: 'Note',
-  warning: 'Warning',
-  margin: MARGIN_NOTES_LABEL,
-  'ai-suggestion': AI_SUGGESTION_LABEL
-}
+const CALLOUT_TITLES: Record<string, string> = CALLOUT_LABELS
 
 /** Callouts whose title replaces the generic label instead of being appended to it (the AI writes it in the page language). */
 const TITLE_REPLACES_LABEL = new Set(['margin'])
 
 class HtmlRenderer {
   private equation = 0
+  private heading = 0
   constructor(private readonly settings: PdfSettings) {}
 
   blocks(nodes: BlockNode[]): string {
@@ -98,8 +90,11 @@ class HtmlRenderer {
 
   private block(block: BlockNode): string {
     switch (block.type) {
-      case 'heading':
-        return `<h${block.level}>${inline(block.children)}</h${block.level}>`
+      case 'heading': {
+        // Anchors for the table of contents (internal links survive Chromium's PDF printing).
+        const id = block.level <= 3 ? ` id="sec-${++this.heading}"` : ''
+        return `<h${block.level}${id}>${inline(block.children)}</h${block.level}>`
+      }
       case 'paragraph':
         return `<p>${inline(block.children)}</p>`
       case 'list': {
@@ -162,9 +157,29 @@ export const PAGE_METRICS: Record<PdfSettings['pageSize'], { widthMm: number; he
   Letter: { widthMm: 215.9, heightMm: 279.4 }
 }
 
+/**
+ * Table of contents from the two top heading levels used in the document, linked to the heading anchors (numbered
+ * in the same order as HtmlRenderer assigns them). Page numbers are not shown: Chromium cannot compute them.
+ */
+function tableOfContents(ir: DocumentIR): string {
+  const headings: { level: number; text: string; anchor: number }[] = []
+  let anchor = 0
+  // Same depth-first order as the renderer, so nested headings keep the anchors in step.
+  walkBlocks(ir.blocks, (block) => {
+    if (block.type !== 'heading' || block.level > 3) return
+    headings.push({ level: block.level, text: inlineText(block.children).trim(), anchor: ++anchor })
+  })
+  const levels = [...new Set(headings.map((item) => item.level))].sort().slice(0, 2)
+  const entries = headings.filter((item) => levels.includes(item.level) && item.text)
+  if (entries.length < 2) return ''
+  const items = entries.map((item) => `<li class="toc-${levels.indexOf(item.level) + 1}"><a href="#sec-${item.anchor}">${escapeHtml(item.text)}</a></li>`).join('')
+  return `<nav class="toc"><h2>Contents</h2><ol>${items}</ol></nav>`
+}
+
 export function renderDocumentHtml(ir: DocumentIR, settings: PdfSettings, meta: RenderMeta, assets: KatexAssets): string {
   const renderer = new HtmlRenderer(settings)
   const body = renderer.blocks(ir.blocks)
+  const toc = settings.tableOfContents ? tableOfContents(ir) : ''
   const metrics: ThemeMetrics = { fontSize: settings.fontSize, font: settings.font }
   const cover = settings.coverPage
     ? `<section class="cover"><div class="cover-inner"><h1 class="cover-title">${escapeHtml(meta.title)}</h1><div class="cover-rule"></div>${
@@ -181,6 +196,7 @@ export function renderDocumentHtml(ir: DocumentIR, settings: PdfSettings, meta: 
 </head>
 <body class="theme-${settings.theme}">
 ${cover}
+${toc}
 <main class="document">
 ${body || '<p class="empty">This document has no content yet.</p>'}
 </main>

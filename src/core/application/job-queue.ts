@@ -19,6 +19,11 @@ export interface JobContext {
   stage(stage: JobStage): Promise<void>
   /** Shows that the job waits for the provider's rate limit (true) or is moving again (false). Pass it as `onWait`. */
   waiting(active: boolean): void
+  /**
+   * Reports measured progress (0 to 1) and, optionally, the stage it belongs to. Progress never goes down, and 1 is
+   * reserved for the queue, which sets it only when the job has completed.
+   */
+  progress(value: number, stage?: JobStage): Promise<void>
 }
 
 /** Implemented by each module: performs the work for one job and mirrors job state onto its target. */
@@ -168,6 +173,17 @@ export class JobQueue {
     return rows.some((row) => row.status === 'queued' || row.status === 'processing')
   }
 
+  /** The most recent job of one kind for a parent, whatever its status. */
+  async latestJob(parentId: string, kind: JobKind): Promise<ProcessingJob | null> {
+    const [row] = await this.ctx.db
+      .select()
+      .from(processingJobs)
+      .where(and(eq(processingJobs.parentId, parentId), eq(processingJobs.kind, kind)))
+      .orderBy(desc(processingJobs.createdAt))
+      .limit(1)
+    return row ? toJob(row) : null
+  }
+
   /** Queued or running jobs of one parent (document or project). */
   async activeJobsFor(parentId: string): Promise<ProcessingJob[]> {
     const rows = await this.ctx.db.select().from(processingJobs).where(eq(processingJobs.parentId, parentId))
@@ -224,15 +240,25 @@ export class JobQueue {
       extracting: 0.5,
       structuring: 0.75,
       validating: 0.9,
-      rendering: 0.6
+      rendering: 0.6,
+      reading: 0.1,
+      verifying: 0.55
     }
     let currentStage: JobStage = 'preparing'
+    let currentProgress = 0
+    // Monotonic: a retried step or a later stage with a lower default never moves the bar backwards.
+    const advance = (value: number) => (currentProgress = Math.max(currentProgress, Math.min(0.99, value)))
     const context: JobContext = {
       signal: controller.signal,
       stage: async (stage) => {
         if (controller.signal.aborted) return
         currentStage = stage
-        await this.update(jobId, { stage, progress: STAGE_PROGRESS[stage] ?? 0.5 })
+        await this.update(jobId, { stage, progress: advance(STAGE_PROGRESS[stage] ?? 0.5) })
+      },
+      progress: async (value, stage) => {
+        if (controller.signal.aborted) return
+        if (stage) currentStage = stage
+        await this.update(jobId, { stage: currentStage, progress: advance(value) })
       },
       waiting: (active) => {
         if (controller.signal.aborted) return
@@ -246,13 +272,14 @@ export class JobQueue {
         status: 'processing',
         stage: 'preparing',
         startedAt: now(),
-        progress: 0.1,
+        progress: advance(0.01),
         provider: ai.provider,
         model: ai.config.model
       })
       await runner.markTarget(job.kind, job.targetId, 'processing')
 
       const attempts = { rateLimit: 0, transient: 0, invalidOutput: 0, modelSwitches: 0 }
+      let progressAtLastFailure = currentProgress
       for (;;) {
         try {
           await runner.run(job, ai, context)
@@ -260,6 +287,12 @@ export class JobQueue {
         } catch (error) {
           const appError = toAppError(error)
           if (controller.signal.aborted) throw error
+          // A long job (a whole document) that moved forward since its last failure gets a fresh retry budget:
+          // the budget is meant for one stuck step, not for the whole document.
+          if (currentProgress > progressAtLastFailure) {
+            attempts.rateLimit = attempts.transient = attempts.invalidOutput = 0
+            progressAtLastFailure = currentProgress
+          }
           // Daily quota used up, or a model this key cannot use: the settings now resolve another verified free
           // model (when allowed); continue the same task with it. The model used is recorded on the task.
           if ((appError.code === 'QUOTA' || appError.code === 'MODEL_NOT_FOUND') && attempts.modelSwitches++ < MAX_MODEL_SWITCHES) {

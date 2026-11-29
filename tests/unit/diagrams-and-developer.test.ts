@@ -106,7 +106,7 @@ describe('hidden system prompts and developer access', () => {
     expect(toPromptView(prompt, false).system).toBeNull()
     expect(toPromptView(prompt, false).full).toBe(prompt.full)
     expect(toPromptView(prompt, true).system).toBe(prompt.system)
-    expect(systemPromptCatalog().map((entry) => entry.id)).toEqual(['notes', 'notes-no-diagrams', 'page-analysis', 'document-analysis', 'gap-suggestion', 'form-extraction'])
+    expect(systemPromptCatalog().map((entry) => entry.id)).toEqual(['academic', 'verification', 'notes', 'notes-no-diagrams', 'page-analysis', 'document-analysis', 'gap-suggestion', 'form-extraction'])
   })
 
   it('is unavailable without a configured hash, and unlocks only with the right passphrase', async () => {

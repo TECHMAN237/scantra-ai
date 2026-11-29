@@ -34,6 +34,7 @@ export const JOB_KIND_LABELS: Record<JobKind, string> = {
   'extract-page': 'Page extraction',
   'suggest-gap': 'Gap suggestion',
   'generate-document': 'Final PDF',
+  'transform-document': 'Document transformation',
   'extract-form': 'Form extraction'
 }
 
@@ -48,6 +49,8 @@ export const JOB_STAGE_LABELS: Record<JobStage, string> = {
   structuring: 'Structuring',
   validating: 'Validating',
   rendering: 'Building the PDF',
+  reading: 'Reading and reconstructing',
+  verifying: 'Verifying exercises',
   waiting_quota: 'Waiting for the AI quota, resumes automatically',
   completed: 'Completed',
   failed: 'Failed'

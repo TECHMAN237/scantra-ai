@@ -19,14 +19,35 @@ import type {
 import type { PageImportResult } from '@shared/ipc'
 import { DEFAULT_NOTES_OPTIONS, DEFAULT_PDF_SETTINGS } from '@shared/constants'
 import { AppError, toAppError } from '@shared/errors'
-import { composeDocument, findDuplicate, insertIntoOrder, isPermutation } from '@core/notes/content'
-import { parseDocument } from '@core/document/ir'
+import { findDuplicate, insertIntoOrder, isPermutation } from '@core/notes/content'
+import { assembleDocument } from '@core/notes/assemble'
+import { parseDocument, walkBlocks } from '@core/document/ir'
+import { inspectRenderedHtml, validatePdf } from '@infra/pdf/validate'
+import { ACADEMIC_INSTRUCTION_VERSION } from '@core/processing/academic-instruction'
 import { checkDocument } from '@core/document/checks'
 import { newId, now, parseJson, type AppContext } from './context'
 import type { JobQueue } from './job-queue'
 import type { SettingsService } from './settings-service'
 
 export type PageRow = typeof documentPages.$inferSelect
+
+/** A short, distinctive excerpt of a page's content, used to check it reached the assembled document. */
+function fingerprint(content: string): string {
+  const line = content
+    .split('\n')
+    .map((item) => item.trim())
+    // Headings are skipped: assembly may change their level.
+    .find((item) => item.length >= 12 && !/^(:::|```|~~~|\$\$|\||#)/.test(item))
+  return (line ?? content.trim()).slice(0, 40)
+}
+
+function countSections(ir: ReturnType<typeof parseDocument>): number {
+  let sections = 0
+  walkBlocks(ir.blocks, (block) => {
+    if (block.type === 'heading' && block.level <= 3) sections++
+  })
+  return sections
+}
 type DocumentRow = typeof notesDocuments.$inferSelect
 
 /** Options saved by earlier versions used three switches; they map onto the closest processing mode. */
@@ -390,15 +411,16 @@ export class NotesService {
     return checkDocument(await this.pageRows(documentId))
   }
 
-  private async compose(documentId: string): Promise<{ document: NotesDocument; markdown: string; pageCount: number; settings: PdfSettings }> {
+  private async compose(documentId: string): Promise<{ document: NotesDocument; markdown: string; pageCount: number; settings: PdfSettings; pages: PageRow[] }> {
     const document = await this.get(documentId)
     const pages = await this.pageRows(documentId)
-    const markdown = composeDocument(pages)
+    // Pages are assembled, not just concatenated: content cut by a page break is joined again.
+    const markdown = assembleDocument(pages.map((page) => page.content ?? ''))
     if (!markdown) {
       throw new AppError('VALIDATION', 'There is no content yet. Process at least one page before generating the document.')
     }
     const settings = { ...document.pdfSettings, title: document.pdfSettings.title.trim() || document.title }
-    return { document, markdown, pageCount: pages.length, settings }
+    return { document, markdown, pageCount: pages.length, settings, pages }
   }
 
   private meta(settings: PdfSettings) {
@@ -409,9 +431,10 @@ export class NotesService {
     }
   }
 
-  private async renderPdf(markdown: string, settings: PdfSettings): Promise<Buffer> {
+  private async renderPdf(markdown: string, settings: PdfSettings, check?: (html: string) => void): Promise<Buffer> {
     const meta = this.meta(settings)
     const html = renderDocumentHtml(parseDocument(markdown), settings, meta, loadKatexAssets(this.ctx.katexDistDir))
+    check?.(html)
     const templates = headerFooterTemplates(settings, meta)
     return this.ctx.renderPdf(html, {
       pageSize: settings.pageSize,
@@ -429,10 +452,34 @@ export class NotesService {
     return this.renderPdf(markdown, settings)
   }
 
-  /** Generates a new PDF or Word version. Earlier versions are kept untouched. */
-  async generateDocument(documentId: string, format: ExportFormat): Promise<DocumentVersion> {
-    const { document, markdown, pageCount, settings } = await this.compose(documentId)
-    const file = format === 'pdf' ? await this.renderPdf(markdown, settings) : await buildDocx(parseDocument(markdown), settings, this.meta(settings))
+  /**
+   * Generates a new PDF or Word version. Earlier versions are kept untouched. A PDF is validated before it is stored
+   * (every page's content assembled, every section rendered, a complete PDF with pages) and read back after; a file
+   * failing a check is never stored as a version. `onValidating` reports the validation step to a running job.
+   */
+  async generateDocument(documentId: string, format: ExportFormat, onValidating?: () => Promise<void>): Promise<DocumentVersion> {
+    const { document, markdown, pageCount, settings, pages } = await this.compose(documentId)
+    let file: Buffer
+    if (format === 'pdf') {
+      const ir = parseDocument(markdown)
+      const expectedSections = countSections(ir)
+      file = await this.renderPdf(markdown, settings, (html) => {
+        const rendered = inspectRenderedHtml(html)
+        if (rendered.sections < expectedSections) {
+          throw new AppError('PDF_GENERATION', 'Some sections of the document could not be laid out. Try generating it again.', `sections ${rendered.sections}/${expectedSections}`)
+        }
+        if (rendered.mathErrors > 0) this.ctx.logger.info(`${documentId}: ${rendered.mathErrors} formula(s) printed as source (see pre-export checks)`)
+      })
+      await onValidating?.()
+      validatePdf(file)
+      // Every page with content must be part of what was printed.
+      const missing = pages.filter((page) => page.content?.trim() && !markdown.includes(fingerprint(page.content)))
+      if (missing.length) {
+        throw new AppError('PDF_GENERATION', 'Part of the document was not included in the PDF. Try generating it again.', `missing pages ${missing.map((page) => page.position + 1).join(',')}`)
+      }
+    } else {
+      file = await buildDocx(parseDocument(markdown), settings, this.meta(settings))
+    }
     const existing = await this.ctx.db
       .select({ versionNumber: documentVersions.versionNumber })
       .from(documentVersions)
@@ -443,6 +490,9 @@ export class NotesService {
     const contentPath = `${base}/processed-content/v${versionNumber}.md`
     await this.ctx.store.writeNew(filePath, file)
     await this.ctx.store.writeNew(contentPath, markdown)
+    // Read back: the version exists only once the stored file is complete and readable.
+    const stored = await this.ctx.store.read(filePath)
+    if (stored.length !== file.length) throw new AppError('STORAGE', undefined, `stored ${stored.length} of ${file.length} bytes for ${filePath}`)
     const id = newId()
     await this.ctx.db.insert(documentVersions).values({
       id,
@@ -451,7 +501,8 @@ export class NotesService {
       format,
       pageCount,
       settingsJson: JSON.stringify(settings),
-      optionsJson: JSON.stringify(document.options),
+      // The instruction version makes every academic document traceable to the prompt that produced it.
+      optionsJson: JSON.stringify(document.options.mode === 'academic' ? { ...document.options, instructionVersion: ACADEMIC_INSTRUCTION_VERSION } : document.options),
       pdfPath: filePath,
       contentPath,
       size: file.length,

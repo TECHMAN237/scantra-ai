@@ -48,6 +48,8 @@ export function connectEvents(): () => void {
   return window.scantra.onEvent((event) => {
     if (event.type === 'job') {
       void queryClient.invalidateQueries({ queryKey: ['jobs'] })
+      // Progress of a document's jobs reaches its screens as it happens (polling is only the fallback).
+      if (event.job.module === 'notes') void queryClient.invalidateQueries({ queryKey: ['notes', event.job.parentId, 'pipeline'] })
     } else {
       void queryClient.invalidateQueries({ queryKey: [event.scope] })
     }

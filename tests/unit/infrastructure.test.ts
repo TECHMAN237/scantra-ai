@@ -259,8 +259,8 @@ describe('document HTML rendering (PDF engine)', () => {
 
   it('renders every block type with semantic markup and rendered equations', () => {
     const html = renderDocumentHtml(parseDocument(markdown), settings, meta, assets)
-    expect(html).toContain('<h1>Operating Systems</h1>')
-    expect(html).toContain('<h2>1. Definition</h2>')
+    expect(html).toContain('<h1 id="sec-1">Operating Systems</h1>')
+    expect(html).toContain('<h2 id="sec-2">1. Definition</h2>')
     expect(html).toContain('class="katex"')
     expect(html).toContain('<div class="equation">')
     expect(html).toContain('<ul><li>Process management</li>')

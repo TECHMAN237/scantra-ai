@@ -9,7 +9,7 @@ import { Tooltip } from '@/components/ui/overlays'
 import { stageLabel } from '@/components/status'
 import { useWorkspaceStore } from './workspace-context'
 
-const MODE_SHORT: Record<ProcessingMode, string> = { faithful: 'Faithful', clean: 'Clean', structure: 'Structured', enhanced: 'Enhanced' }
+const MODE_SHORT: Record<ProcessingMode, string> = { faithful: 'Faithful', clean: 'Clean', structure: 'Structured', enhanced: 'Enhanced', academic: 'Academic' }
 
 export const modeLabel = (mode: ProcessingMode): string => PROCESSING_MODES.find((item) => item.mode === mode)?.title ?? mode
 

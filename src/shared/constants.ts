@@ -40,6 +40,11 @@ export const PROCESSING_MODES: { mode: ProcessingMode; title: string; descriptio
     mode: 'enhanced',
     title: 'Enhanced learning notes',
     description: 'Improve the pedagogical flow and readability. Any added explanation is clearly labelled as AI-written.'
+  },
+  {
+    mode: 'academic',
+    title: 'Academic reconstruction',
+    description: 'Rebuild the complete course in clear academic language, verify every exercise and keep each correction visibly separate from the original.'
   }
 ]
 
@@ -78,7 +83,8 @@ export const DEFAULT_PDF_SETTINGS: PdfSettings = {
   theme: 'academic',
   headerText: '',
   showHeader: true,
-  numberEquations: false
+  numberEquations: false,
+  tableOfContents: false
 }
 
 export const DEFAULT_GENERAL_SETTINGS: GeneralSettings = {
@@ -89,7 +95,22 @@ export const DEFAULT_GENERAL_SETTINGS: GeneralSettings = {
 }
 
 /** Block types the AI may use for semantic content (rendered as callouts). */
-export const CALLOUT_KINDS = ['definition', 'theorem', 'example', 'proof', 'note', 'warning', 'margin', 'ai-suggestion'] as const
+export const CALLOUT_KINDS = ['definition', 'theorem', 'example', 'proof', 'exercise', 'solution', 'correction', 'note', 'warning', 'margin', 'ai-suggestion'] as const
+
+/** Labels of the semantic blocks, shared by the PDF, Word and editor renderers. */
+export const CALLOUT_LABELS: Record<(typeof CALLOUT_KINDS)[number], string> = {
+  definition: 'Definition',
+  theorem: 'Theorem',
+  example: 'Example',
+  proof: 'Proof',
+  exercise: 'Exercise',
+  solution: 'Original solution (as written)',
+  correction: 'Corrected solution',
+  note: 'Note',
+  warning: 'Warning',
+  margin: 'Margin notes',
+  'ai-suggestion': 'AI Suggested Reconstruction — NOT PRESENT IN ORIGINAL SOURCE'
+}
 export type CalloutKind = (typeof CALLOUT_KINDS)[number]
 
 /** Default title of the end-of-page summary of margin annotations, when the AI gives none. */
@@ -107,6 +128,21 @@ export const FIELD_TYPES: { type: FieldType; label: string; hasOptions: boolean 
   { type: 'single_choice', label: 'Single choice', hasOptions: true },
   { type: 'multiple_choice', label: 'Multiple choice', hasOptions: true }
 ]
+
+/**
+ * Progress bar of a whole-document transformation: the share of the bar each backend stage covers (configurable
+ * defaults, not measurements of computing time). Within a stage, progress advances with completed work: pages read,
+ * exercise batches verified. Reading and reconstruction happen in the same request per page, so they share one range
+ * (the spec's 25% + 25%). The bar reaches 100% only when the job has completed: the PDF is generated, validated and
+ * stored.
+ */
+export const TRANSFORM_STAGES = {
+  preparing: { from: 0, to: 0.05 },
+  reading: { from: 0.05, to: 0.55 },
+  verifying: { from: 0.55, to: 0.75 },
+  structuring: { from: 0.75, to: 0.9 },
+  rendering: { from: 0.9, to: 0.99 }
+} as const
 
 /** Markers the AI uses to flag content it could not read reliably. */
 export const UNCLEAR_MARKER = /\[\[(unclear|review):\s*([^\]]*)\]\]/g

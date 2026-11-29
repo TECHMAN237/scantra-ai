@@ -31,6 +31,7 @@ export function resultPath(job: ProcessingJob): string {
     case 'suggest-gap':
       return `/notes/${job.parentId}?step=order`
     case 'generate-document':
+    case 'transform-document':
       return `/convert/${job.parentId}`
     case 'extract-form':
       return `/extraction/${job.parentId}?tab=records`

@@ -84,7 +84,7 @@ export async function createTestApp(options: { cipherAvailable?: boolean; concur
     emit: (event) => events.push(event),
     // Tests run without Chromium: the "PDF" is the HTML wrapped in a minimal PDF-like envelope so assertions can
     // inspect what would be printed. Real printing is covered by the end-to-end test.
-    renderPdf: async (html) => Buffer.from(`%PDF-1.7\n%scantra-test\n${html}\n%%EOF`),
+    renderPdf: async (html) => Buffer.from(`%PDF-1.7\n%scantra-test\n1 0 obj << /Type /Page >> endobj\n${html}\n%%EOF`),
     katexDistDir: resolve(import.meta.dirname, '../node_modules/katex/dist')
   }
   const services = createServices(ctx, { concurrency: options.concurrency ?? 2, retryDelaysMs: [5, 5] })

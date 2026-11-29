@@ -10,7 +10,7 @@ export type ModuleId = 'notes' | 'extraction'
  * faithful: transcribe as written · clean: fix language and formatting · structure: organise into sections and lists ·
  * enhanced: improve the pedagogical structure, with every AI addition clearly labelled.
  */
-export type ProcessingMode = 'faithful' | 'clean' | 'structure' | 'enhanced'
+export type ProcessingMode = 'faithful' | 'clean' | 'structure' | 'enhanced' | 'academic'
 
 export type DocumentKind = 'general' | 'math_science' | 'lecture' | 'literature'
 
@@ -50,6 +50,8 @@ export interface PdfSettings {
   showHeader: boolean
   /** Number displayed equations ((1), (2), …). */
   numberEquations: boolean
+  /** Table of contents (chapters and sections) after the cover. */
+  tableOfContents: boolean
 }
 
 export type ExportFormat = 'pdf' | 'docx'
@@ -313,7 +315,7 @@ export interface ProjectAnalytics {
 
 export type JobStatus = 'queued' | 'processing' | 'completed' | 'failed' | 'cancelled'
 
-export type JobKind = 'analyze-page' | 'analyze-document' | 'extract-page' | 'suggest-gap' | 'generate-document' | 'extract-form'
+export type JobKind = 'analyze-page' | 'analyze-document' | 'extract-page' | 'suggest-gap' | 'generate-document' | 'transform-document' | 'extract-form'
 
 /** Pipeline step a running job is in; shown as step-based progress, never a fake percentage. */
 export type JobStage =
@@ -325,6 +327,9 @@ export type JobStage =
   | 'extracting'
   | 'structuring'
   | 'validating'
+  /** Whole-document transformation: reading and reconstructing the pages in order, then verifying exercises. */
+  | 'reading'
+  | 'verifying'
   | 'rendering'
   /** Paused by the provider's rate limit or a transient error; resumes on its own. */
   | 'waiting_quota'
@@ -539,13 +544,19 @@ export interface SystemPromptEntry {
 }
 
 /**
- * State of a one-shot conversion: every page is transcribed in import order, then the whole document is rendered
- * as a single PDF. Kept in memory by the main process; after a restart the UI falls back to page and version state.
+ * State of a whole-document transformation, read from its job (the backend is the source of truth, so it survives
+ * navigation and restarts). One job per transformation: reading, verification, structuring and the final PDF.
  */
 export interface ConversionStatus {
-  state: 'transcribing' | 'generating' | 'done' | 'failed'
+  jobId: string
+  /** 'interrupted': the app closed while it ran; it can be resumed without repeating finished work. */
+  state: 'running' | 'done' | 'failed' | 'interrupted'
+  /** Current backend stage of the job. */
+  stage: JobStage
+  /** Overall progress, 0 to 1, monotonic; 1 only once the PDF is generated, validated and stored. */
+  progress: number
   startedAt: number
-  /** The PDF version produced when the state is 'done'. */
+  /** The validated PDF version produced, when the state is 'done'. */
   versionId: string | null
   error: string | null
 }
